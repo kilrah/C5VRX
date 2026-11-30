@@ -711,6 +711,18 @@ enables: P4-side demodulators (BitScrambler programs, possibly with more
 cycles per pair than the C5's TX40 path: unmeasured; PIE after them)
 without touching the C5.
 
+Retired 2026-11-30 (operator decision): no P4-side demodulator was
+pursued, and RAW gave no visible benefit over the C5's own P64; it cost two
+more wires and the IQ loopback on the C5's BOOT and LED pads. The link is
+again the six-bit code bus with the C5 demodulating (C5 `main/raw.bsasm`,
+P4 `p4/main/p64_rx.bsasm` and the P4's raw/code mode vote removed; last in
+7e5057af). The board evidence above stays valid for its setup; it was not
+a range or weak-signal comparison, so it does not show that a P4-side
+demodulator cannot help. The same change added a second C5 board (header
+rows 15, TX, RX, 10..5 / 0..4: data GPIO5..10, clock GPIO4, IQ loopback
+Q = 1/0/25/2, I = 24/23/3/26), not yet board-checked over the link
+(docs/P4LINK.md).
+
 ## Removed sync flywheel (PR #212/#218 history, removed 2026-10-25)
 
 The C5VRX-5 flywheel (PR #212, witness fix PR #218, bounded sync-loss

@@ -11,7 +11,6 @@
 int64_t g_fake_time;
 axi_dma_dev_t AXI_DMA;
 #include "cvbs.c"
-int link_raw_iq(void) { return 0; }   /* the C5 decodes: the code bus */
 
 enum { HN, HEQ, HBR, HBL, HVID };   /* half-line kinds: none(blank), eq, broad, blank no pulse, video */
 static bool g_pal;

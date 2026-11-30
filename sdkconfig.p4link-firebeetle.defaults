@@ -1,0 +1,6 @@
+# FireBeetle 2 ESP32-C5 (DFRobot DFR1284, ESP32-C5-WROOM-1U-N4) as the P4's
+# tuner (docs/P4LINK.md), after sdkconfig.p4link.defaults:
+#   idf.py -B build-p4link-fb -DSDKCONFIG=sdkconfig.p4link-fb \
+#     "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4link.defaults;sdkconfig.p4link-firebeetle.defaults" build
+# DAC codes on GPIO2..7, TX clock on GPIO8, UART on GPIO11/12.
+CONFIG_C5VRX_BOARD_FIREBEETLE_P4LINK=y

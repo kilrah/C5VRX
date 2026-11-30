@@ -1,8 +1,7 @@
 /* C5VRX-5 by Twotoz and the C5VRX contributors: control link to an ESP32-P4
- * display (FireBeetle 2 ESP32-C5 P4-link build, docs/P4LINK.md).
+ * display (P4-link build, docs/P4LINK.md).
  *
- * The raw IQ (decoder RAW) or the picture leaves on the TX pins with the TX
- * clock (transport.c);
+ * The picture itself leaves on the DAC pins with the TX clock (transport.c);
  * this UART only carries text lines, 115200 8N1, C5 TX GPIO11 / RX GPIO12:
  *   C5 -> P4  "S key=value ..."  status, every 250 ms and on '?'
  *             "L idx name mhz"   one line per channel, answer to 'L'

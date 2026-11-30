@@ -1,8 +1,8 @@
 # C5VRX P4 display (docs/P4LINK.md): Guition JC1060P470C, ESP-IDF 5.5.
 CONFIG_IDF_TARGET="esp32p4"
-# The board's P4 is an early revision (as the vendor example).
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
-CONFIG_ESP32P4_REV_MIN_100=y
+# A P4 of revision 3 or later (the default). For an early-revision chip (the
+# first JC1060P470C, as the vendor example) add sdkconfig.rev-less-v3.defaults:
+#   idf.py "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.rev-less-v3.defaults" build
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -13,11 +13,10 @@ CONFIG_CACHE_L2_CACHE_256KB=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
-# Console: UART0 primary, USB-Serial-JTAG secondary (read there). UART0's
-# pins GPIO37/38 carry the C5 link (link.c's UART1 takes GPIO37 over once it
-# starts, so only the boot log reaches the C5, which ignores it). USB-Serial-
-# JTAG as the primary console boot-looped this board: cache error in startup
-# (2026-11-01).
+# Console: UART0 primary, USB-Serial-JTAG secondary (read there). USB-
+# Serial-JTAG as the primary console boot-looped the first (early-revision)
+# board: cache error in startup (2026-11-01). The C5 link's UART is on
+# GPIO45/46 (board.h).
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 # USB webcam: MJPEG 800x600 only, on the high-speed port.

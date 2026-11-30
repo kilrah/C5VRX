@@ -10,14 +10,21 @@ menu "C5VRX board"
         config C5VRX_BOARD_XIAO_DAC
             bool "XIAO ESP32-C5 with the resistor DAC (composite out)"
 
+        config C5VRX_BOARD_ROW_P4LINK
+            bool "ESP32-C5 board (header rows 15,TX,RX,10..5 / 0..4) as tuner of an ESP32-P4 display (P4 link)"
+            help
+                The full receiver runs as on the XIAO; the six-bit DAC codes
+                leave on GPIO5..10 with the PARLIO TX clock on GPIO4, and
+                UART GPIO11/12 (TX/RX) carries status and commands. The
+                ESP32-P4 firmware in p4/ shows the picture and streams it
+                over USB UVC (docs/P4LINK.md).
+
         config C5VRX_BOARD_FIREBEETLE_P4LINK
             bool "FireBeetle 2 ESP32-C5 as tuner of an ESP32-P4 display (P4 link)"
             help
-                The full receiver runs as on the XIAO; the six-bit DAC codes
-                leave on GPIO2..7 with the PARLIO TX clock on GPIO8, and
-                UART GPIO11/12 carries status and commands. The ESP32-P4
-                firmware in p4/ shows the picture and streams it over USB
-                UVC (docs/P4LINK.md).
+                As the row board, with the six-bit DAC codes on GPIO2..7,
+                the PARLIO TX clock on GPIO8 and the UART on GPIO11/12
+                (docs/P4LINK.md).
     endchoice
 
 endmenu
