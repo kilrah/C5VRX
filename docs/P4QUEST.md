@@ -120,11 +120,9 @@ idf.py -B build-quest -DSDKCONFIG=build-quest/sdkconfig "-DSDKCONFIG_DEFAULTS=sd
 idf.py -B build-quest -p PORT flash
 ```
 
-`p4/sdkconfig.defaults` now targets a P4 of revision 3 or later. The
-existing `build-quest/sdkconfig` keeps the early-revision setting it was
-made with; from a fresh one, add `sdkconfig.rev-less-v3.defaults` to the
-defaults if this board's P4 is older than v3 (esptool prints the chip
-revision when it flashes).
+The Waveshare board's P4 is an early revision (before v3):
+`sdkconfig.quest.defaults` selects it (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`),
+while `sdkconfig.defaults` targets v3+ for the Guition boards (v3.2).
 
 Console on the board's USB Serial/JTAG Type-C port (opening it resets the
 board). `STREAM` lines: client, `raw=1` (rows past lwIP), rows sent,

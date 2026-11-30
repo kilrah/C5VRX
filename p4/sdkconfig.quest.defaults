@@ -2,6 +2,10 @@
 # sdkconfig.defaults:
 #   idf.py -B build-quest -DSDKCONFIG=build-quest/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.quest.defaults" build
 CONFIG_C5VRX_P4_QUEST=y
+# The Waveshare board's P4 is an early revision (before v3); sdkconfig.defaults
+# targets v3+ (the Guition JC1060P470C boards now carry v3.2).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
 # Console on the USB Serial/JTAG Type-C port (as the board's other firmware);
 # UART0's pins GPIO37/38 carry only the C5 link.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
