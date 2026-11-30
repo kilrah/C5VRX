@@ -111,9 +111,9 @@ int main(int argc, char **argv)
     v.cn_x10 = 455; menu_ui_render(ui, &v); check("cn_high", false);
     v.cn_x10 = -990; menu_ui_render(ui, &v); check("cn_unknown", false);
     v = base(); v.cursor = MENU_EXIT; v.firmware = "5.0.0-pr.9999"; menu_ui_render(ui, &v); check("exit_fw", false);
-    /* CALIBRATE submenu: every row, with the DC warning. */
+    /* CALIBRATE submenu: every row, including the full-calibration recommendation. */
     for (int k = 0; k < MENU_CAL_ITEMS; ++k) {
-        v = base(); v.cursor = MENU_CALIBRATE; v.cal_sub = k; v.dc_cal = k == 0;
+        v = base(); v.cursor = MENU_CALIBRATE; v.cal_sub = k; v.cal_full_recommended = k == MENU_CAL_FULL;
         snprintf(name, sizeof(name), "cal_sub_%d", k);
         menu_ui_render(ui, &v); check(name, false);
     }
@@ -138,6 +138,13 @@ int main(int argc, char **argv)
         v = base(); v.exp_open = true; v.exp_active = true; v.exp_cursor = EXP_IQ_LANE;
         v.exp_reboot = i == 0; v.exp_coarse = i == 1; v.exp_failed = i == 2;
         menu_ui_render(ui, &v); check("exp_status", false);
+    }
+    for (unsigned on = 0; on < 2; ++on) {
+        v = base(); v.exp_open = true; v.exp_cursor = EXP_CLOCK_D10;
+        v.exp_values[EXP_CLOCK_D10] = on; v.clock_d10 = !on; v.exp_reboot = true;
+        menu_ui_render(ui, &v); check("clock_reboot", false);
+        v.exp_cursor = EXP_DAC;
+        menu_ui_render(ui, &v); check("clock_dac", true);
     }
     const menu_status_view_t exp_status = {.title="CALIBRATING", .line1="VTX OFF", .line2="",
                                             .percent=30, .channel="R1", .freq_mhz=5865, .exp_active=true};

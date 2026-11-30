@@ -1,7 +1,7 @@
 # P4 link: ESP32-C5 tuner + ESP32-P4 display
 
 The C5VRX-5 receiver runs on an ESP32-C5 board without PSRAM exactly as on
-the XIAO (gain, AFC, calibration, DC servo, U80P64-R1/U85Q, menu). Its
+the XIAO (gain, AFC, calibration, DC servo, decoders, menu). Its
 six-bit DAC codes leave on six pins with the PARLIO TX clock, and a UART
 carries status and commands: nine wires plus ground. Two C5 boards are
 supported: a board with the header rows 15, TX, RX, 10, 9, 8, 7, 6, 5 and
@@ -44,7 +44,8 @@ order, levels, horizontal position, colour bars, +-300 ppm clock, noise).
 The C5 keeps all of C5VRX-5: the control loop (Direct Gain/LEVEL, AFC, DC
 servo, calibration, profiles) is hardware-proven on the C5's own IQ ring
 and stays there, unchanged, and so does the demodulator: the C5's decoder
-setting (console `m`, menu DEMOD, the P4's decoder row: U80P64-R1 or U85Q)
+setting (console `m`, menu DEMOD, the P4's decoder row: D32-R2, the
+default, U50P64-R1, U80P64-R1 or U85Q)
 runs in the C5's TX BitScrambler as on the XIAO, and the bus carries its
 six-bit DAC codes. A resistor DAC on the same six pins still gives a
 composite output.
@@ -63,7 +64,7 @@ task-priority or AFC-period changes as in the Waveshare LCD build.
 
 ```text
 C5:  MODEM_DIAG Q4/I4 40 MS/s -> PARLIO RX -> raw 32 KiB ring              (unchanged)
-       -> TX BitScrambler U80P64-R1 / U85Q (two lookups, unique CVBS20 as [D,D])
+       -> TX BitScrambler decoder (D32-R2 default; two lookups, unique CVBS20 as [D,D])
        -> PARLIO TX 40 MHz: 6 bits, clock out
           (row board: GPIO5..10, clock GPIO4; FireBeetle: GPIO2..7, clock GPIO8)
      p4link.c: UART1 115200 on GPIO11/12, status every 250 ms, commands -> s_commands
@@ -274,7 +275,8 @@ boards): `CONFIG_FREERTOS_IN_IRAM=y` from an older configuration also
 boot-looped it, and an old file keeps its board choice.
 
 A saved decoder RAW (NVS key `p4demod` of the raw-IQ builds) is ignored:
-the decoder comes from the normal key `demod` (U80P64-R1 when unset).
+the decoder comes from the normal decoder key (`TRANSPORT_DEMOD_KEY`,
+D32-R2 when unset).
 
 ## Build and flash
 
@@ -347,7 +349,7 @@ MORE > (display page, kept in the P4's NVS unless noted): BACKLIGHT,
 CONTRAST, BRIGHTNESS, SATURATION (0 = B/W, default 30 %), CAL QUICK / CAL
 FULL (`F` / `B` on the C5), CLK RISE/FALL (the P4's sampling edge; restarts
 the capture) and FIELDS (swap the field order), the decoder (`m` on the C5:
-U80P64-R1 <-> U85Q) and BACK. OUTPUT stays in the C5's own menu.
+cycles the C5's decoders) and BACK. OUTPUT stays in the C5's own menu.
 
 ## Link protocol
 
@@ -379,9 +381,9 @@ Board checks, in order:
 
 Then weak signal and range.
 
-Clicks (black streaks in highlights) are FM threshold clicks of U80P64-R1
-on that VTX's signal (see Decoder); a lower-threshold demodulator would now
-have to run in the C5's TX BitScrambler.
+Clicks (black streaks in highlights) were FM threshold clicks of U80P64-R1
+on that VTX's signal (see Decoder); the C5's D32-R2 (the default since
+2026-11-15) suppresses clicks: not yet compared on the P4.
 
 Not done: CI for the `p4/` project.
 
