@@ -1,9 +1,12 @@
-# FireBeetle 2 ESP32-C5 (DFRobot DFR1284, ESP32-C5-WROOM-1U-N4) as the tuner
-# of an ESP32-P4 display (docs/P4LINK.md), on top of sdkconfig.defaults:
+# An ESP32-C5 as the tuner of an ESP32-P4 display (docs/P4LINK.md), on top
+# of sdkconfig.defaults:
 #   idf.py -B build-p4link -DSDKCONFIG=sdkconfig.p4link \
 #     "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4link.defaults" build
-# DAC codes on GPIO2..7, TX clock on GPIO8, UART on GPIO11/12.
-CONFIG_C5VRX_BOARD_FIREBEETLE_P4LINK=y
-# 4 MB flash, no PSRAM.
+# The board with the header rows 15, TX, RX, 10..5 and 0..4, RST, 3V3, GND,
+# 5V: DAC codes on GPIO5..10, TX clock on GPIO4, UART on GPIO11/12 (TX/RX).
+# For a FireBeetle
+# 2 ESP32-C5 add sdkconfig.p4link-firebeetle.defaults after this file.
+CONFIG_C5VRX_BOARD_ROW_P4LINK=y
+# 4 MB flash (enough for larger ones too), no PSRAM.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"

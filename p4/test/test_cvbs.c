@@ -11,7 +11,6 @@
 int64_t g_fake_time;
 axi_dma_dev_t AXI_DMA;
 #include "cvbs.c"
-int link_raw_iq(void) { return 0; }   /* the C5 decodes: the code bus */
 
 enum { HN, HEQ, HBR, HBL, HVID };   /* half-line kinds: none(blank), eq, broad, blank no pulse, video */
 static bool g_pal;
@@ -172,10 +171,20 @@ static int run(bool pal, double noise, double clock_ppm, bool colour)
                s_cl.colour_lines, s_cl.killed_lines, s_cl.vote, bad ? "FAIL" : "ok");
         return bad != 0;
     }
+    /* Bob: the field's rows are the frame's rows 2r + field. */
+    const bool bob = s_bob;
+    if (bob && (f.field < 0 || f.height != (pal ? 288 : 240) || s_cnt.frames + 1 < s_cnt.fields)) {
+        printf("%s bob: field=%d height=%d frames=%u fields=%u FAIL\n", pal ? "PAL " : "NTSC", f.field, f.height,
+               s_cnt.frames, s_cnt.fields);
+        return 1;
+    }
+    const int H = bob ? 2 * f.height : f.height;
     /* PAL's last row is half-line 623, which this generator leaves blank. */
-    for (int r = 0; r < f.height - (pal ? 1 : 0); ++r) {
-        if (20 + 43.0 * r / (f.height - 1) + noise > 63) break;   /* clipped by the noise: mean is low */
-        const int want = (int)lrint(43.0 * r / (f.height - 1) * gain);
+    for (int r = 0; r < f.height; ++r) {
+        const int fr = bob ? 2 * r + f.field : r;
+        if (pal && fr == H - 1) continue;
+        if (20 + 43.0 * fr / (H - 1) + noise > 63) break;   /* clipped by the noise: mean is low */
+        const int want = (int)lrint(43.0 * fr / (H - 1) * gain);
         int sum = 0;
         for (int x = CVBS_W / 4; x < CVBS_W * 7 / 8; ++x) sum += YPX(r, x);
         const int cnt = CVBS_W * 7 / 8 - CVBS_W / 4, got = (sum + cnt / 2) / cnt;
@@ -185,7 +194,7 @@ static int run(bool pal, double noise, double clock_ppm, bool colour)
     }
     /* marker: 5 us white = 50 samples at 10 MS/s, less the 0.4/0.7 us trim */
     int mark = 0;
-    for (int x = 0; x < 120; ++x) mark += YPX(300, x) > 200;
+    for (int x = 0; x < 120; ++x) mark += YPX(bob ? 150 : 300, x) > 200;
     printf("%s noise=%.1f ppm=%.0f: pal=%d height=%d frames=%u fields=%u hsync/lines=%u/%u sync=%.2f blank=%.2f "
            "line_us=%.4f bad_rows=%d worst=%d marker_px=%d\n",
            pal ? "PAL " : "NTSC", noise, clock_ppm, f.pal, f.height, s_cnt.frames, s_cnt.fields, s_cnt.hsync, s_cnt.lines,
@@ -227,6 +236,12 @@ int main(void)
     g_start_line = 200;
     fail |= run(false, 0, 0, false);
     g_start_line = 0;
+    /* Bob deinterlacing: every field alone, its rows the frame's. */
+    s_bob = true;
+    fail |= run(true, 0, 0, false);
+    fail |= run(false, 0, 0, false);
+    fail |= run(true, 6, 0, false);
+    s_bob = false;
     printf(fail ? "FAIL\n" : "PASS\n");
     return fail;
 }

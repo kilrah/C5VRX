@@ -1,66 +1,61 @@
-# P4 link: FireBeetle 2 ESP32-C5 tuner + ESP32-P4 display
+# P4 link: ESP32-C5 tuner + ESP32-P4 display
 
-The C5VRX-5 receiver runs on a DFRobot FireBeetle 2 ESP32-C5 (DFR1284,
-ESP32-C5-WROOM-1U-N4: 4 MB flash, no PSRAM, U.FL antenna) exactly as on the
-XIAO (gain, AFC, calibration, DC servo, U80P64-R1/U85Q, menu). Its raw IQ
-(decoder RAW, the default) or its six-bit DAC codes (P64/U85Q) leave on
-eight header pins together with the PARLIO TX clock, and a UART carries
-status and commands. A Guition JC1060P470C (ESP32-P4, 1024 x 600 MIPI-DSI
-LCD, GT911 touch) samples that bus, demodulates raw IQ with its own
-BitScrambler, decodes the composite signal,
-shows the picture 4:3 on the left 800 x 600 of its screen with a touch
-settings and status column on the right 224 px, and streams the same
-picture as a USB webcam (UVC, MJPEG 800 x 600) on its high-speed USB port.
+The C5VRX-5 receiver runs on an ESP32-C5 board without PSRAM exactly as on
+the XIAO (gain, AFC, calibration, DC servo, decoders, menu). Its
+six-bit DAC codes leave on six pins with the PARLIO TX clock, and a UART
+carries status and commands: nine wires plus ground. Two C5 boards are
+supported: a board with the header rows 15, TX, RX, 10, 9, 8, 7, 6, 5 and
+0, 1, 2, 3, 4, RST, 3V3, GND, 5V (the default build), and the DFRobot
+FireBeetle 2 ESP32-C5 (DFR1284, ESP32-C5-WROOM-1U-N4: 4 MB flash, U.FL
+antenna). A Guition JC1060P470C (ESP32-P4, 1024 x 600 MIPI-DSI LCD, GT911
+touch) samples that bus, decodes the composite signal, shows the picture
+4:3 on the left 800 x 600 of its screen with a touch settings and status
+column on the right 224 px, and streams the same picture as a USB webcam
+(UVC, MJPEG 800 x 600) on its high-speed USB port.
 
-Status (2026-11-01, raw IQ): the C5 sends its raw ring (RAW) and the P4's
-BitScrambler runs U80P64-R1 on it; PAL locked at 50 fields/s with the same
-levels as the C5's own P64 (sync ~11, blanking ~21 codes), and live
-switches RAW -> P64 -> U85Q -> RAW each followed by the P4. The C5's
-sampling phase settled on the moved IQ pads. RAW looks the same as the
-C5's P64 by eye (operator). NTSC (a second camera/VTX, B5, RAW): looks
-normal (operator); 60 fields / 30 frames/s, line 63.552 us, fields
-alternating 262/263 lines with 240 rows, colour on ~99 % of lines, a
-shallow sync (5.6 codes) locked. Weak signal and range are not checked.
+Status (2026-11-30): the raw-IQ link (decoder RAW, the P4 demodulating
+with its own BitScrambler, 2026-11-01) is retired: it showed no benefit
+over the C5's own demodulation (operator) and needed two more wires and the
+C5's BOOT and LED pads for the IQ loopback. The link is again the code bus
+below. The row board's pins (GPIO5..10, clock GPIO4) and its IQ loopback
+are built but not yet checked over the link; see [Open items](#open-items). The
+raw-IQ results stay in `docs/RESEARCH_LEDGER.md` ("Raw IQ to the P4") and
+in git history (commits caa50718..7e5057af).
+
+Status (2026-11-01, raw IQ, retired since): the P4's BitScrambler ran
+U80P64-R1 on the C5's raw ring; PAL and NTSC locked with the same levels
+as the C5's own P64, and RAW looked the same as the C5's P64 by eye
+(operator). NTSC (a second camera/VTX, B5): 60 fields / 30 frames/s, line
+63.552 us, fields alternating 262/263 lines with 240 rows, colour on ~99 %
+of lines, a shallow sync (5.6 codes) locked. The P4 decoder is the same on
+the code bus.
 
 Status (2026-10-31, code bus, bench, one FireBeetle + one JC1060P470C, PAL
 VTX on B5): the UART link, status column and touch controls work; the P4 shows a
 stable PAL colour picture at the full rate (15,625 lines/s, 50 fields/s,
 25 pictures/s shown, no overruns; decode task ~75 % of core 1), and the
-C5's own menu (progressive) at 50 fields/s. NTSC, UVC at full rate and
-range are not checked yet. The P4 decoder also passes a host test on
-synthetic PAL and NTSC (`p4/test/test_cvbs.c`: lock, standard, field parity
-and row order, levels, horizontal position, colour bars, +-300 ppm clock,
-noise). See [Open items](#open-items).
+C5's own menu (progressive) at 50 fields/s. UVC at full rate and range are
+not checked yet. The P4 decoder also passes a host test on synthetic PAL
+and NTSC (`p4/test/test_cvbs.c`: lock, standard, field parity and row
+order, levels, horizontal position, colour bars, +-300 ppm clock, noise).
 
 ## Why this split
 
 The C5 keeps all of C5VRX-5: the control loop (Direct Gain/LEVEL, AFC, DC
 servo, calibration, profiles) is hardware-proven on the C5's own IQ ring
-and stays there, unchanged. What crosses the link is chosen by the C5's
-decoder setting (console `m`, menu DEMOD, the P4's decoder row):
+and stays there, unchanged, and so does the demodulator: the C5's decoder
+setting (console `m`, menu DEMOD, the P4's decoder row: D32-R2, the
+default, U50P64-R1, U80P64-R1 or U85Q)
+runs in the C5's TX BitScrambler as on the XIAO, and the bus carries its
+six-bit DAC codes. A resistor DAC on the same six pins still gives a
+composite output.
 
-- **RAW** (default in this build): the raw ring bytes, Q4/I4 at 40 MS/s,
-  through a pass-through TX program (`main/raw.bsasm`). The P4 demodulates.
-  Today it runs the same U80P64-R1 in its own BitScrambler, so the picture
-  should match the C5's P64; the point is that P4-side demodulators can now
-  be tried without touching the C5.
-- **P64 / U85Q**: the C5 demodulates as on the XIAO and the bus carries its
-  six-bit DAC codes on bits 0..5 (bits 6/7 carry the program's token bits,
-  which the P4 masks). Kept for A/B against RAW, and a resistor DAC on
-  GPIO2..7 then still gives a composite output.
-
-Both are source-synchronous (data and clock from the same PARLIO TX unit,
-data changing on the falling edge): no sampling-phase search on the P4,
-unlike raw MODEM_DIAG lanes that change at 80 MS/s. zerowidth's `p4usb`
-fork moves raw 7+7 IQ lanes with its own minimal C5 firmware; here the IQ
-is the C5VRX-5 ring the C5's own control loop reads.
-
-Why the P4's BitScrambler and not its CPU: a P4 load costs several cycles,
-and the plain-C ring fill alone (two loads and three stores a 32-bit word)
-took 55 % of a 360 MHz core (2026-10-31). P64 is a per-pair recursion
-through two table lookups at 20 M pairs/s; on the CPU that cannot fit next
-to the decoder (75 % of core 1). The BitScrambler does it in the receive
-path at no CPU cost, as `p4usb` did with its phase lookup.
+The bus is source-synchronous (data and clock from the same PARLIO TX
+unit, data changing on the falling edge): no sampling-phase search on the
+P4, unlike raw MODEM_DIAG lanes that change at 80 MS/s. zerowidth's
+`p4usb` fork moves raw 7+7 IQ lanes with its own minimal C5 firmware; this
+project tried raw IQ to the P4 as well (2026-11-01, retired 2026-11-30:
+`docs/RESEARCH_LEDGER.md`, "Raw IQ to the P4").
 
 No C5VRX-5 code path changes outside `#ifdef C5VRX_P4LINK`: no gain-tick,
 task-priority or AFC-period changes as in the Waveshare LCD build.
@@ -69,13 +64,12 @@ task-priority or AFC-period changes as in the Waveshare LCD build.
 
 ```text
 C5:  MODEM_DIAG Q4/I4 40 MS/s -> PARLIO RX -> raw 32 KiB ring              (unchanged)
-       -> TX BitScrambler: RAW pass-through (raw.bsasm)
-                           or U80P64-R1 / U85Q (two lookups, unique CVBS20 as [D,D])
-       -> PARLIO TX 40 MHz: 8 bits on GPIO2..7/26/27, clock out on GPIO8
-     p4link.c: UART1 115200, status every 250 ms, commands -> s_commands
-P4:  PARLIO RX, external 40 MHz clock, 8-bit
-       -> RAW: RX BitScrambler U80P64-R1 (p64_rx.bsasm, two lookups, [D,D] out)
-          codes: no BitScrambler
+       -> TX BitScrambler decoder (D32-R2 default; two lookups, unique CVBS20 as [D,D])
+       -> PARLIO TX 40 MHz: 6 bits, clock out
+          (row board: GPIO5..10, clock GPIO4; FireBeetle: GPIO2..7, clock GPIO8)
+     p4link.c: UART1 115200 on GPIO11/12, status every 250 ms, commands -> s_commands
+     (P4 side: UART1 on GPIO45/46)
+P4:  PARLIO RX, external 40 MHz clock, 8-bit unit with six pins
        -> 24 x 4032 B ring (2.4 ms, internal RAM)
        -> core 0 fill task (PIE, fill.S): even bytes = 20 MS/s codes (raw history),
           pair sums = 10 MS/s samples (history)
@@ -91,20 +85,11 @@ P4:  PARLIO RX, external 40 MHz clock, 8-bit
        -> UVC task: hardware JPEG (q80) of the newest frame, 30 fps paced
 ```
 
-- Source/tap: the C5's TX output: its raw ring (RAW, Q4/I4 40 MS/s) or its
-  DAC codes. Acquired rate 40 MHz bus, 8 bits; after the P4's decoder (RAW)
-  or the C5's, 20 MS/s unique codes. Ring: 94.5 KiB of whole 4032-byte DMA
+- Source/tap: the C5's TX output, its DAC codes. Acquired rate 40 MHz bus,
+  six bits; 20 MS/s unique codes. Ring: 94.5 KiB of whole 4032-byte DMA
   nodes, partial receive, EOF every eight nodes. It is allocated first at
   boot: it needs one block of internal DMA memory (32 nodes no longer fitted
   next to the colour histories: `capture=ESP_ERR_NO_MEM`).
-- Bus mode (`cvbs.c` mode_vote): raw IQ while the C5's status says
-  `dem=RAW` and the bus shows I's two high bits (bits 6/7) on at least 1/8
-  of the bytes; otherwise codes. The P4's P64 copy passes those two input
-  bits into its spare output bits, so the C5 menu raster or a status screen
-  (codes 0..63, bits 6/7 never set) switches the P4 to codes within a few
-  milliseconds; a decoder change waits for the next status line (250 ms).
-  A switch restarts the capture with or without the BitScrambler. Console:
-  `FILL ... bus=raw-iq|codes c5dem= act= switches= bs_errors=`.
 - Ownership: the CPU never touches the IQ or the codes before the ring on
   either chip. P4 core 0 fills the
   histories, copies rows to PSRAM and renders; core 1 decodes. The P4 never
@@ -114,10 +99,10 @@ P4:  PARLIO RX, external 40 MHz clock, 8-bit
   `NO VIDEO DATA` shows until the clock returns. A DMA lap (decoder late by
   more than a ring) drops the line lock and searches again.
 - A reset through USB (flashing) does not clear the P4's BitScrambler
-  routing (`HP_SYSTEM.bitscrambler_peri_sel`): after raw IQ the code bus
-  then went into a stopped BitScrambler and no data came until a reset by
-  the button (2026-11-01). `cvbs_start` clears it (log: `receive still
-  routed through the BitScrambler`).
+  routing (`HP_SYSTEM.bitscrambler_peri_sel`): after a raw-IQ firmware the
+  code bus then went into a stopped BitScrambler and no data came until a
+  reset by the button (2026-11-01). `cvbs_start` still clears it (log:
+  `receive still routed through the BitScrambler`).
 
 ### Decoder
 
@@ -168,7 +153,8 @@ Six-bit codes, 0 = sync tip, about 20 = blanking (`DAC_IDLE_CODE`):
   shows hardly any (operator): the first one's signal may be the cause
   (its deviation read 1.24). Remedies, if needed: concealment
   (a dip far below both sides, flagged by the IQ radius) or a demodulator
-  with a lower threshold in the P4's BitScrambler.
+  with a lower threshold (in the C5's TX BitScrambler since the raw-IQ link
+  is retired).
 - Colour (PAL and NTSC), on the 20 MS/s codes (at 10 MS/s the demodulated
   chroma's 2 fsc image would alias to about 1 MHz): per line the burst and 64
   windows across the active line (one per 8 pixels), each correlated with
@@ -192,7 +178,7 @@ Six-bit codes, 0 = sync tip, about 20 = blanking (`DAC_IDLE_CODE`):
   it in ~17 ms, so the panel shows all 25.
 
 PSRAM bandwidth (board, 2026-10-31): the panel scans its frame buffer out
-of PSRAM 61 times a second. With the PPA running, writing the decoder's
+of PSRAM 61 times a second (then; 50 for PAL since 2026-11-30). With the PPA running, writing the decoder's
 whole 590 KB frame back from the cache in one burst at the end of each frame
 starved the scanout now and then: a panel frame took 31.7 ms instead of
 16.4 and showed white (about 6 a minute; 0 in 90 s without that burst).
@@ -210,29 +196,31 @@ marker probe on the `waveshare-c5-lcd-1.47` branch).
 
 ## Wiring
 
-| Signal | C5 (FireBeetle) GPIO | P4 GPIO | P4 header JP1 pin |
-|---|---|---|---|
-| D0 (RAW: Q0; codes: LSB) | 2 | 2 | 9 |
-| D1 (Q1) | 3 | 3 | 11 |
-| D2 (Q2) | 4 | 4 | 13 |
-| D3 (Q3, Q sign) | 5 | 32 | 19 |
-| D4 (I0) | 6 | 33 | 21 |
-| D5 (I1; codes: MSB) | 7 | 47 | 10 |
-| D6 (I2) | 26 | 46 | 12 |
-| D7 (I3, I sign) | 27 | 45 | 14 |
-| Clock | 8 | 20 | 17 |
-| UART C5 TX -> P4 RX | 11 | 38 | - (UART0 RXD) |
-| UART P4 TX -> C5 RX | 12 | 37 | - (UART0 TXD) |
-| GND | GND | GND | 5, 6 or 16 |
+| Signal | C5 row board GPIO | C5 FireBeetle GPIO | P4 GPIO | P4 header JP1 pin |
+|---|---|---|---|---|
+| D0 (LSB) | 5 | 2 | 2 | 9 |
+| D1 | 6 | 3 | 3 | 11 |
+| D2 | 7 | 4 | 4 | 13 |
+| D3 | 8 | 5 | 32 | 19 |
+| D4 | 9 | 6 | 33 | 21 |
+| D5 (MSB) | 10 | 7 | 47 | 10 |
+| Clock | 4 | 8 | 20 | 17 |
+| UART C5 TX -> P4 RX | 11 (TX) | 11 | 45 | 14 |
+| UART P4 TX -> C5 RX | 12 (RX) | 12 | 46 | 12 |
+| GND | GND | GND | GND | 5, 6 or 16 |
 
-Until 2026-10-31 the bus had six data bits and the UART used P4 GPIO46/45;
-the raw-IQ wiring moved the UART to GPIO37/38 (UART0's default pins) and
-gave GPIO46/45 to C5 GPIO26/27. The P4 drives them with UART1 through the
-GPIO matrix. Its console stays UART0 primary with USB-Serial-JTAG secondary
-(read there): USB-Serial-JTAG as the primary console boot-looped this board
-(cache error during startup, 2026-11-01). So the P4's boot log goes out on
-GPIO37 until the link starts; the C5 only acts on whole command lines and
-ignores it.
+On the row board the data and UART leave from the row 15, TX, RX, 10, 9,
+8, 7, 6, 5 (GPIO15 stays free: it sits next to the antenna), the clock and
+power from the other row 0, 1, 2, 3, 4, RST, 3V3, GND, 5V: GPIO4 is the
+clock, GPIO0..3 are IQ loopback pads (next section), leave them
+unconnected.
+
+All link wires are on the P4's header JP1 again: the UART is back on P4
+GPIO45/46 (JP1 pins 14/12, the raw-IQ link's bits 7/6), driven by UART1
+through the GPIO matrix; GPIO37/38 (UART0, the other header) are no longer
+used. The P4's console stays UART0 primary with USB-Serial-JTAG secondary
+(read there): USB-Serial-JTAG as the primary console boot-looped the first
+board (cache error during startup, 2026-11-01).
 
 Keep the wires short (a few cm) and run a ground with the bundle, ideally
 next to the clock. The P4 pins avoid what the JC1060P470C already uses:
@@ -243,58 +231,82 @@ and 48 (audio), 28-31/34/35/49-52 (Ethernet), 39-44 (TF card).
 GPIO39-48 of the P4 are powered by its on-chip LDO VO4 (also the TF card's
 supply); the P4 firmware sets it to 3.3 V before it uses GPIO45-47.
 
-Power: the FireBeetle from its own USB-C, or 3.3 V from JP1 pin 1/3 to its
+Power: the C5 board from its own USB-C, or 3.3 V from JP1 pin 1/3 to its
 3V3 pin with its USB-C unplugged. Power both boards together: the C5's
 outputs should not drive an unpowered P4.
 
 ### The C5 side in this build
 
-On the FireBeetle and its IO board the link takes GPIO2..8, 26/27 and
-11/12 (GPIO2..7 are the same pins as a resistor DAC, LSB first, so an
-XIAO-network DAC may stay connected for a composite output in P64/U85Q).
-The IQ loopback (`RF_IQ_GPIO_NUMS` in `main/rf.h`) uses the pads left:
-Q = 1/9/10/23, I = 15/28/24/25 (the GDI display connector's I2C, SPI and
-control lines with no display fitted, IO1, the LED and BOOT). The LSBs and
-I1 take the loaded pads: IO1 (the battery-voltage divider), GPIO15 (the
-LED, which glows dimly) and GPIO28 (the BOOT button); the sign bits are on
-clean pads. **The BOOT button does nothing in this build (it would short
-an IQ lane: do not press it while running); the GDI connector and microSD
-stay empty.** Kept free: GPIO0 (switches the 3V3_C output), 13/14 (USB:
-console, web menu, `tools/flash.py`). Until 2026-10-31 the loopback was
-Q = 1/9/10/23, I = 27/24/25/26. Board check 2026-11-01 with a PAL carrier:
-`SPHASE state=settled excess_mc2=89` (limit 300). This loopback set is not
-the one of the `dfrobot` branch (GPIO8..14/23), which also used 11/12 and
-the USB pads.
+The link takes six data pins, the clock and UART GPIO11/12 (U0TXD/U0RXD:
+the C5's ROM boot log also goes out on GPIO11; the P4 ignores it). USB
+(GPIO13/14: console, web menu, `tools/flash.py`) stays free, and so do the
+BOOT button (GPIO28, which works again) and the LED pads.
+
+- **Row board** (default, `CONFIG_C5VRX_BOARD_ROW_P4LINK`; an
+  ESP32-C5HF4, 4 MB flash in package, no PSRAM): data GPIO5..10, clock
+  GPIO4 (not GPIO15: next to the antenna). IQ loopback (`RF_IQ_GPIO_NUMS`
+  in `main/rf.h`): Q = 1/0/25/2 and I = 24/23/3/26, the XIAO's set with
+  I0/I1/I3 on GPIO24/23/26 in place of the XIAO's GPIO27 (LED, strapping
+  pin), GPIO5 and GPIO4 (link pins here). GPIO0..3 are on the second
+  header row: leave them unconnected. Board 2026-11-30, link unwired:
+  boot and `--check` pass, SPHASE settled (excess 42 mc2, limit 300; 43
+  with the earlier I3 on GPIO4), `heap_min` 8484 B. Not checked: the C5
+  boot with the P4 wired (GPIO7 is a C5 strapping pin and goes to P4
+  GPIO4), and the link itself.
+- **FireBeetle 2** (`CONFIG_C5VRX_BOARD_FIREBEETLE_P4LINK`, add
+  `sdkconfig.p4link-firebeetle.defaults`): data GPIO2..7, clock GPIO8, the
+  code-bus set of 2026-10-31. IQ loopback Q = 1/9/10/23, I = 27/24/25/26:
+  the GDI display connector's SPI/I2C/control lines (no display fitted) and
+  IO1; GPIO26/27 are on the IO board, leave them unconnected. Not GPIO0
+  (3V3_C switch), 15 (LED), 28 (BOOT). The LSBs take the two loaded pads,
+  IO1 (battery divider) and GPIO27 (GDI LCD_CS). GPIO2 is a C5 strapping
+  pin and goes to P4 GPIO2; if the C5 ever fails to boot normally with the
+  link wired, check that pin first. An XIAO-network resistor DAC may hang on
+  GPIO2..7 for a composite output.
 
 The C5 menu and boot screen always use the progressive raster in this
 build (`menu.c`): the interlaced descriptor chain, when it fitted, left the
 gain tasks no heap at boot on the FireBeetle (no PSRAM; `gain_obs`/
 `gain_fast` `ESP_ERR_NO_MEM` boot loops). With it, and the UART link started
 after the splash, `heap_min` is about 9.8 KB (2026-10-31). The P4
-line-doubles progressive fields. Build from `sdkconfig.p4link` (or delete a
-stale `sdkconfig`): `CONFIG_FREERTOS_IN_IRAM=y` from an older configuration
-also boot-looped it.
+line-doubles progressive fields. Build from `sdkconfig.p4link.defaults`
+with a fresh `sdkconfig.p4link` (delete a stale one, also when switching
+boards): `CONFIG_FREERTOS_IN_IRAM=y` from an older configuration also
+boot-looped it, and an old file keeps its board choice.
 
-GPIO2 is a C5 strapping pin and goes to P4 GPIO2; if the C5 ever fails to
-boot normally with the link wired, check that pin first.
+A saved decoder RAW (NVS key `p4demod` of the raw-IQ builds) is ignored:
+the decoder comes from the normal decoder key (`TRANSPORT_DEMOD_KEY`,
+D32-R2 when unset).
 
 ## Build and flash
 
-C5 (ESP-IDF 6.0.2, as CI):
+C5 (ESP-IDF 6.0.2, as CI), the row board:
 
 ```sh
 idf.py -B build-p4link -DSDKCONFIG=sdkconfig.p4link "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4link.defaults" build
 python tools/flash.py PORT --build build-p4link
 ```
 
-P4 (ESP-IDF 5.5, as the board vendor's examples; the chip is an early
-revision, `CONFIG_ESP32P4_SELECTS_REV_LESS_V3`):
+A FireBeetle 2:
+
+```sh
+idf.py -B build-p4link-fb -DSDKCONFIG=sdkconfig.p4link-fb "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4link.defaults;sdkconfig.p4link-firebeetle.defaults" build
+python tools/flash.py PORT --build build-p4link-fb
+```
+
+P4 (ESP-IDF 5.5, as the board vendor's examples), for a P4 of revision 3
+or later:
 
 ```sh
 cd p4
 idf.py build
 idf.py -p PORT flash monitor
 ```
+
+An early-revision P4 (the first JC1060P470C, as the vendor example) needs
+`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`: build it from a fresh `sdkconfig`
+with `"-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.rev-less-v3.defaults"`.
+A V3 image refuses to boot on an early chip and the reverse.
 
 Flash the P4 through its full-speed USB-C (USB-Serial-JTAG, the console as
 well). The other USB-C (the P4's high-speed PHY) is the webcam "C5VRX
@@ -333,11 +345,43 @@ settings as before):
 While the C5 menu is open the rows become NEXT (`n`), SELECT (`x`) and EXIT
 (`e`), so every C5VRX-5 menu item stays reachable.
 
-MORE > (display page, kept in the P4's NVS unless noted): BACKLIGHT,
+MORE > (display page, kept in the P4's NVS unless noted; the bus clock
+edge, CLK RISE/FALL, keeps its saved value but left the page for DEINT): BACKLIGHT,
 CONTRAST, BRIGHTNESS, SATURATION (0 = B/W, default 30 %), CAL QUICK / CAL
-FULL (`F` / `B` on the C5), CLK RISE/FALL (the P4's sampling edge; restarts
-the capture) and FIELDS (swap the field order), the decoder (`m` on the C5:
-U80P64-R1 -> U85Q -> RAW, shown as `P4 P64`) and BACK. OUTPUT stays in the C5's own menu.
+FULL (`F` / `B` on the C5), DEINT (OFF: the two fields woven into one
+picture; BOB: every field shown alone, line-doubled by the PPA, the bottom
+one an output row lower) and FIELDS (swap the field order; also which
+field bob shifts), the decoder (`m` on the C5:
+cycles the C5's decoders) and BACK. OUTPUT stays in the C5's own menu.
+
+Panel refresh rate and cadence. The vendor timing refreshes the panel at
+60.9 Hz; the render task sets 50 Hz for PAL and 59.94 Hz for NTSC (the
+vertical front porch on the DSI host and bridge, `display_set_refresh`,
+after the operator's `esp32_usb_cd_player`, `board_lcd_set_refresh`,
+CC0) as soon as a picture of the other standard arrives. The decoder's
+copier wakes the render task once a picture is in PSRAM
+(`cvbs_set_ready_task`), and the settings column redraws its status block
+(every status line) apart from its button rows (only when they change).
+The console's `PANEL hz= cadence=a/b/c/d/e` counts the pictures shown for
+1, 2, 3, 4, 5+ refreshes. Board, 2026-11-30, PAL, v3.2 P4, 60 s each:
+
+| Setup | Weave: pictures held 1/2/3/4 refreshes | Irregular |
+|---|---|---|
+| 60.9 Hz, 5 ms poll | 62 / 719 / 605 / 38 | 7.0 % |
+| 60.9 Hz, copier wake | 68 / 742 / 618 / 47 | 7.8 % |
+| 50 Hz | 134 / 1208 / 134 / 0 | 9.1 % |
+| 50 Hz, column split | 27 / 1373 / 23 / 0 | 1.9 % |
+
+At 60.9 Hz a 25/s picture stays 2 or 3 refreshes by nature; the 1s and 4s
+are hitches. At 50 Hz every picture should stay 2: the whole column took
+~12 ms of CPU drawing into PSRAM, 8 times a second, and a picture drawn
+with it missed its refresh (the 1/3 pairs); the status block alone is
+~3 ms. The rest (~25 a minute) is the phase between the free-running panel
+(49.97 Hz) and the source drifting through a refresh boundary; locking the
+panel to the source (nudging the porch) would remove it, not done. Bob at
+50 Hz: 3052 of 3052 fields shown exactly one refresh each, PPA ~6 ms a
+field, no late panel frames; FIELDS STD is the right order (operator).
+NTSC at 59.94 Hz is not checked yet.
 
 ## Link protocol
 
@@ -349,30 +393,29 @@ UART, 115200 8N1, text lines (`main/p4link.c`, `p4/main/link.c`):
   or `F`/`B` for calibration), `C<idx>` (tune), `A` (AFC on/off), `?`, `L`.
 
 Unknown lines are ignored on both sides (the C5's ROM boot log also goes
-out on GPIO11, the P4's on GPIO37). The C5 acts only on whole lines (`A`,
-`?`, `L` alone, `K` plus one key, `C` plus digits). `dem=RAW` tells the P4
-that the bus carries raw IQ. Commands go through the same `s_commands`
-queue as the USB console, so the same busy/calibration refusals apply.
+out on GPIO11). The C5 acts only on whole lines (`A`,
+`?`, `L` alone, `K` plus one key, `C` plus digits). Commands go through the
+same `s_commands` queue as the USB console, so the same busy/calibration
+refusals apply.
 
 ## Open items
 
 Board checks, in order:
 
-1. C5: boot, `P4LINK ... ready`, `T` heap (`heap_min`) and the C5 menu
-   opening (internal SRAM is as tight as on the XIAO without PSRAM; the
-   UART adds a 3 KiB task and a 256 B buffer), IQ sampling phase on the
-   loopback pads (`T` SPHASE, especially IO1 and GPIO27 with their loads),
-   reception against a XIAO.
-2. P4: the panel and touch (init and pins as the vendor example), the
-   PARLIO RX on a 40 MHz external clock over the wires (`NO VIDEO DATA`
-   gone; then CLK RISE vs FALL), the DMA position method on this board.
+1. Row board: boot with the P4 wired, `P4LINK ... ready`, `T` heap
+   (`heap_min`) and the C5 menu opening, the IQ sampling phase on its
+   loopback pads (`T` SPHASE), the BOOT button, reception against a XIAO.
+2. P4: the picture on the row board's bus (`NO VIDEO DATA` gone; then CLK
+   RISE vs FALL over the new wires).
 3. Picture: lock, field parity (FIELDS), vertical/horizontal position,
    levels with each OUTPUT setting, both standards, the C5 menu raster.
 4. UVC on the high-speed port with a host (Windows/macOS/Linux).
 
-Raw IQ, next: weak signal and range; then P4-side demodulators (other BitScrambler programs, PIE after
-them). The C5's `heap_min` with RAW is 7956 B (9.8 KB with the code bus;
-2026-11-01): the menu still opens, but watch it.
+Then weak signal and range.
+
+Clicks (black streaks in highlights) were FM threshold clicks of U80P64-R1
+on that VTX's signal (see Decoder); the C5's D32-R2 (the default since
+2026-11-15) suppresses clicks: not yet compared on the P4.
 
 Not done: CI for the `p4/` project.
 
@@ -383,7 +426,7 @@ Not done: CI for the `p4/` project.
   `p4usb`, commit 3dfac08): the continuous PARLIO RX receive on the P4 with
   the descriptor-register DMA position (`p4usb/main/decode.c`), adapted in
   `p4/main/cvbs.c`; its use of the P4's BitScrambler in that receive
-  path (`start_bs`), followed for the raw-IQ decoder; its decoder's
+  path (`start_bs`), followed by the retired raw-IQ link; its decoder's
   4-sample sync sums; its PIE kernels
   (`chroma.S`, `luma.S`) as the model for `corr.S` and `luma.S`; the P4
   USB/UVC and revision settings as a reference. Its architecture (raw IQ to the P4,

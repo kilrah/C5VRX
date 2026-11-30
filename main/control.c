@@ -388,7 +388,9 @@ static void menu_action(void)
     case MENU_AFC: toggle_afc(); break;
     case MENU_DFILT: cycle_dfilt(); break;
     case MENU_EXPERIMENTAL: s_exp_sub = 0; break;
-    case MENU_CALIBRATE: s_cal_sub = MENU_CAL_QUICK; break;   /* opens the QUICK / FULL / BACK submenu */
+    case MENU_CALIBRATE:
+        s_cal_sub = calibration_dc_full_recommended() ? MENU_CAL_FULL : MENU_CAL_QUICK;
+        break;
     case MENU_OUTPUT: (void)transport_set_output((transport_output() + 1u) % OUTPUT_LEVELS); break;
     case MENU_GAIN: receiver_set_gain_mode(receiver_gain_mode_next(receiver_gain_mode()), true); prefs_save(); break;
     case MENU_DEMOD: demod_next(); break;   /* applied by the verified restart on menu exit */
@@ -568,11 +570,7 @@ static void control_task(void *arg)
             btn = 0; long_fired = false; menu_idle = 0; continue;
         }
         if (boot_grace) { --boot_grace; btn = 0; long_fired = false; }
-#ifdef C5VRX_P4LINK
-        else if (false) {   /* BOOT (GPIO28) carries an IQ lane (rf.h); the P4 has the controls */
-#else
         else if (gpio_get_level(BOOT_BUTTON) == 0) {
-#endif
             ++btn;
             menu_idle = 0;
             if (btn >= LONG_TICKS && !long_fired) {
@@ -757,7 +755,6 @@ static void control_task(void *arg)
 
 void control_start(void)
 {
-#ifndef C5VRX_P4LINK   /* GPIO28 is an IQ lane there (rf.h): never reconfigure it */
     const gpio_config_t cfg = {
         .pin_bit_mask = 1ULL << BOOT_BUTTON,
         .mode = GPIO_MODE_INPUT,
@@ -765,7 +762,6 @@ void control_start(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&cfg);
-#endif
     if (!blob_load("last_std", &s_last_std, 1)) s_last_std = 0xFF;
     uint8_t afc_off = 0;
     if (blob_load("afc_off", &afc_off, 1)) s_afc_enabled = !afc_off;

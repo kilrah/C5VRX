@@ -15,6 +15,8 @@ uint32_t display_ppa_errors(void);
 /* Panel frames that ended > 1 ms late (since boot), and the longest frame
  * since the last call (us). */
 uint32_t display_late_frames(uint32_t *max_us);
+void display_cadence(uint32_t bins[5]);
+float display_refresh_hz(void);   /* the panel's refresh rate now (50 PAL, 59.94 NTSC) */   /* refreshes per new picture: 1, 2, 3, 4, 5+ */
 /* Drop the CPU's cached copy of a picture area (rows y0..y1-1, pixels
  * x0..x1-1) before drawing over it: the PPA wrote it. */
 void display_invalidate(uint16_t *fb, int y0, int y1, int x0, int x1);

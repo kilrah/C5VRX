@@ -60,38 +60,33 @@ BITSCRAMBLER_PROGRAM(s_u50p64, "u50p64");
 BITSCRAMBLER_PROGRAM(s_d32, "d32");
 static bool s_started;
 static uint8_t s_demod = TRANSPORT_DEMOD_DEFAULT, s_verified_demod = TRANSPORT_DEMOD_P64;
-#ifdef C5VRX_P4LINK
-/* RAW (P4-link build): the ring bytes pass unchanged (raw.bsasm), the P4
- * demodulates them (its own P64 copy). The LUT is unused: zero. */
-BITSCRAMBLER_PROGRAM(s_raw, "raw");
-static const uint16_t s_raw_table[1024];
-#endif
 static const void *demod_program(uint8_t d)
 {
-#ifdef C5VRX_P4LINK
-    if (d == TRANSPORT_DEMOD_RAW) return s_raw;
-#endif
     return d == TRANSPORT_DEMOD_U85Q ? s_u85q : d == TRANSPORT_DEMOD_U50P64 ? s_u50p64 :
            d == TRANSPORT_DEMOD_D32 ? s_d32 : s_p64;
 }
 static const uint16_t *demod_table(uint8_t d)
 {
-#ifdef C5VRX_P4LINK
-    if (d == TRANSPORT_DEMOD_RAW) return s_raw_table;
-#endif
     return d == TRANSPORT_DEMOD_U85Q ? u85q_table : d == TRANSPORT_DEMOD_U50P64 ? u50p64_table :
            d == TRANSPORT_DEMOD_D32 ? d32_table : p64_table;
 }
 static const void *tracker_program(void) { return demod_program(s_demod); }
 
-#ifdef C5VRX_P4LINK
-/* FireBeetle 2 ESP32-C5 as the P4's tuner (docs/P4LINK.md): all eight TX
- * bits, LSB first on GPIO2..7, 26, 27 (RAW: the ring byte Q0..Q3 I0..I3;
- * other decoders: the 6-bit code on GPIO2..7), and the TX clock on GPIO8
- * (data changes on its falling edge, shift_edge NEG; the P4 samples on the
- * rising one). A resistor DAC may hang on GPIO2..7 (not with RAW). */
-static const int s_dac_gpio[8] = {2, 3, 4, 5, 6, 7, 26, 27};
+#if defined(C5VRX_P4LINK_FIREBEETLE)
+/* FireBeetle 2 ESP32-C5 as the P4's tuner (docs/P4LINK.md): the same 6-bit
+ * codes, LSB first on GPIO2..7, and the TX clock on GPIO8 (data changes on
+ * its falling edge, shift_edge NEG; the P4 samples on the rising one). A
+ * resistor DAC may still hang on GPIO2..7 for a composite output. */
+static const int s_dac_gpio[8] = {2, 3, 4, 5, 6, 7, -1, -1};
 #define P4LINK_CLK_GPIO 8
+#elif defined(C5VRX_P4LINK)
+/* ESP32-C5 board with the header rows 15, TX, RX, 10..5 and 0..4, RST,
+ * 3V3, GND, 5V as the P4's tuner (docs/P4LINK.md): the 6-bit codes LSB
+ * first on GPIO5..10 and the TX clock on GPIO4 (GPIO15 sits next to the
+ * antenna; data changes on the clock's falling edge, shift_edge NEG; the P4
+ * samples on the rising one). */
+static const int s_dac_gpio[8] = {5, 6, 7, 8, 9, 10, -1, -1};
+#define P4LINK_CLK_GPIO 4
 #else
 /* Six-bit DAC only. Baseline wiring stays D4..D9. Clock Pin D10
  * relocates bit 2 (2k resistor) from D6/GPIO11 to D3/GPIO7 at boot.
@@ -203,21 +198,23 @@ static esp_err_t prepare_tx(void)
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
     };
     for (unsigned k = 0; k < 8u; ++k) cfg.data_gpio_nums[k] = s_dac_gpio[k];
+#ifdef C5VRX_P4LINK
+    /* P4 link (docs/P4LINK.md): its own clock pin, never the XIAO D10
+     * clock experiment (it would move data bit 2 to GPIO7). */
+    cfg.clk_out_gpio_num = P4LINK_CLK_GPIO;
+#else
 #ifdef HWX_NO_DAC
     /* Hardware experiment without the resistor DAC: TX runs on no pads. */
     for (unsigned k = 0; k < 8u; ++k) cfg.data_gpio_nums[k] = -1;
 #endif
-#ifdef C5VRX_P4LINK
-    cfg.clk_out_gpio_num = P4LINK_CLK_GPIO;   /* the P4's bus clock, always */
-#else
     if (experimental_clock_d10()) {
         cfg.clk_out_gpio_num = 10;
         cfg.data_gpio_nums[2] = 7;
     }
-#endif
     /* The driver owns these pads through menu and halted restarts. Data
      * shifts on falling edges; capture on rising edges (verify on hardware).
      * Clock can stop with TX: external capture must tolerate interruptions. */
+#endif
     esp_err_t err = parlio_new_tx_unit(&cfg, &s_tx);
     if (err != ESP_OK) return err;
     const bitscrambler_config_t bs = {.dir = BITSCRAMBLER_DIR_TX, .attach_to = SOC_BITSCRAMBLER_ATTACH_PARL_IO};
@@ -351,17 +348,11 @@ uint32_t transport_switch_wait_ms(void)
 
 const char *transport_demod_name(uint8_t d)
 {
-#ifdef C5VRX_P4LINK
-    if (d == TRANSPORT_DEMOD_RAW) return "RAW";
-#endif
     return d == TRANSPORT_DEMOD_U85Q ? U85Q_MODEL_ID : d == TRANSPORT_DEMOD_U50P64 ? U50P64_MODEL_ID :
            d == TRANSPORT_DEMOD_D32 ? D32_MODEL_ID : P64_MODEL_ID;
 }
 const char *transport_demod_short(uint8_t d)
 {
-#ifdef C5VRX_P4LINK
-    if (d == TRANSPORT_DEMOD_RAW) return "P4";
-#endif
     return d == TRANSPORT_DEMOD_U85Q ? "U85Q" : d == TRANSPORT_DEMOD_U50P64 ? "U50" :
            d == TRANSPORT_DEMOD_D32 ? "D32" : "P64";
 }
@@ -373,9 +364,6 @@ const uint16_t *transport_decoder_lut(unsigned *token_bits)
 {
     if (!s_lut_known || s_transport_fault || !s_started) return NULL;
     *token_bits = s_verified_demod == TRANSPORT_DEMOD_U85Q || s_verified_demod == TRANSPORT_DEMOD_D32 ? 5u : 4u;
-#ifdef C5VRX_P4LINK
-    if (s_verified_demod == TRANSPORT_DEMOD_RAW) return p64_table;   /* what the P4 runs */
-#endif
     return demod_table(s_verified_demod);
 }
 
@@ -763,9 +751,7 @@ void transport_flog_identity(uint8_t *demod, uint8_t *output_level)
     if (demod) *demod = !verified ? FLOG_DEMOD_UNKNOWN :
                         s_verified_demod == TRANSPORT_DEMOD_U85Q ? FLOG_DEMOD_U85Q_1A09F5C092E8 :
                         s_verified_demod == TRANSPORT_DEMOD_U50P64 ? FLOG_DEMOD_U50P64_R1 :
-                        s_verified_demod == TRANSPORT_DEMOD_D32 ? FLOG_DEMOD_D32_R1 :
-                        s_verified_demod == TRANSPORT_DEMOD_P64 ? FLOG_DEMOD_P64_R1 :
-                        FLOG_DEMOD_UNKNOWN;   /* RAW: the P4 demodulates, no wire slot */
+                        s_verified_demod == TRANSPORT_DEMOD_D32 ? FLOG_DEMOD_D32_R1 : FLOG_DEMOD_P64_R1;
     /* 0..9 a manual level; 0x80 | gain_q3 an AUTO OUTPUT word (gain = low six bits / 8). */
     if (output_level) *output_level = !verified ? 0xffu : output_is_affine(s_verified_output) ?
         (uint8_t)(0x80u | output_affine_gain_q3(s_verified_output)) : (uint8_t)s_verified_output;

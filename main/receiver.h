@@ -77,22 +77,10 @@ const char *transport_program_name(void);
  * capture, 1.80 against 3.06 IRE for U50P64-R1), line lock close to
  * U50P64-R1 at the edge for deviation ~0.7 (host model), its luma 3-4 dB
  * noisier at 2-9 dB C/N. */
-#ifdef C5VRX_P4LINK
-/* P4-link build (docs/P4LINK.md): RAW also sends the raw ring, Q4/I4 at
- * 40 MS/s, and the P4 demodulates (its own U80P64-R1 copy). The default is
- * D32-R2 on the C5 as on the XIAO (operator 2026-11-23: the C5's P64 beat
- * the P4's RAW on a hot camera's whites). Its own NVS key ("p4demod" held
- * the old order, where RAW was 2), so a saved choice is not misread. */
-enum { TRANSPORT_DEMOD_P64, TRANSPORT_DEMOD_U85Q, TRANSPORT_DEMOD_U50P64, TRANSPORT_DEMOD_D32,
-       TRANSPORT_DEMOD_RAW, TRANSPORT_DEMODS };
-#define TRANSPORT_DEMOD_DEFAULT TRANSPORT_DEMOD_D32
-#define TRANSPORT_DEMOD_KEY "p4demod2"
-#else
 enum { TRANSPORT_DEMOD_P64, TRANSPORT_DEMOD_U85Q, TRANSPORT_DEMOD_U50P64, TRANSPORT_DEMOD_D32, TRANSPORT_DEMODS };
 #define TRANSPORT_DEMOD_DEFAULT TRANSPORT_DEMOD_D32
 #define TRANSPORT_DEMOD_KEY "demod3"
-#endif
-const char *transport_demod_short(uint8_t d);   /* menu: "P64", "U85Q", "U50", "D32" (P4 link: "P4") */
+const char *transport_demod_short(uint8_t d);   /* menu: "P64", "U85Q", "U50", "D32" */
 uint8_t transport_demod(void);
 const char *transport_demod_name(uint8_t d);
 bool transport_set_demod(uint8_t d);
@@ -259,6 +247,7 @@ bool receiver_dc_peek_row(uint8_t gain, uint32_t neg[2], uint32_t *samples);
  * sustained DC finding the servo cannot fix recommends CALIBRATE; buf gets
  * "FAULT" or "BASEMAP". */
 unsigned calibration_dc_needed(char *buf, size_t size);
+bool calibration_dc_full_recommended(void);
 void calibration_print(void);
 void dco_post_gain(uint8_t gain);
 /* Chain state for the diagnostics (no side effects). */

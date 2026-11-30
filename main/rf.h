@@ -24,16 +24,25 @@
 #endif
 #ifdef HWX_IQ_GPIO_NUMS
 #define RF_IQ_GPIO_NUMS HWX_IQ_GPIO_NUMS
-#elif defined(C5VRX_P4LINK)
+#elif defined(C5VRX_P4LINK_FIREBEETLE)
 /* FireBeetle 2 ESP32-C5 as the P4's tuner (docs/P4LINK.md): the loopback
- * uses the pads the link (GPIO2..8, 11/12, 26/27), USB (13/14) and GPIO0
- * (3V3_C switch) leave: the GDI display connector's SPI/I2C/control lines
- * (no display fitted), IO1, the LED and BOOT. Q = 1/9/10/23,
- * I = 15/28/24/25: the LSBs and I1 take the loaded pads (IO1: battery
- * divider; GPIO15: the LED; GPIO28: the BOOT button, unused in this build),
- * the sign bits clean ones. Sampling-phase margin on IO1/15/28 still needs
- * board validation (console T SPHASE). */
-#define RF_IQ_GPIO_NUMS {1, 9, 10, 23, 15, 28, 24, 25}
+ * uses pads the link and the IO board wiring leave alone: the GDI display
+ * connector's SPI/I2C/control lines (no display fitted) and IO1. The LSBs
+ * take the two loaded pads: IO1 (battery divider) and GPIO27 (GDI LCD_CS).
+ * Q = 1/9/10/23, I = 27/24/25/26. GPIO26/27 are on the IO board: leave them
+ * unconnected. Not GPIO0 (3V3_C switch), 13/14 (USB), 15 (LED), 28 (BOOT).
+ * The code-bus set of 2026-10-31 (before the retired raw-IQ link). */
+#define RF_IQ_GPIO_NUMS {1, 9, 10, 23, 27, 24, 25, 26}
+#elif defined(C5VRX_P4LINK)
+/* ESP32-C5 board with the header rows 15, TX, RX, 10..5 (the P4 link) and
+ * 0..4, RST, 3V3, GND, 5V (docs/P4LINK.md): XIAO's Q = 1/0/25/2 and I2 = 3;
+ * I0/I1/I3 = 24/23/26 replace XIAO's GPIO27 (the LED on XIAO and Espressif
+ * boards, a strapping pin), GPIO5 and GPIO4 (link pins here). So the link
+ * needs neither the LED nor BOOT. GPIO0..3 drive the second header row:
+ * leave those pins unconnected. Not 13/14 (USB), 15 (next to the antenna),
+ * 28 (BOOT). Board 2026-11-30 (ESP32-C5HF4, link unwired): SPHASE settled,
+ * excess 42 mc2 (limit 300). */
+#define RF_IQ_GPIO_NUMS {1, 0, 25, 2, 24, 23, 3, 26}
 #else
 #define RF_IQ_GPIO_NUMS {1, 0, 25, 2, 27, 5, 3, 4}
 #endif

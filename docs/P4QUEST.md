@@ -12,7 +12,8 @@ Quest receives all 14,400 lines a second (50 fields/s), none dropped on the
 P4, none lost on the link; colour picture in the PC receiver's snapshot, not
 later looked at in the headset (operator: fine). Raw IQ (`dem=RAW`, the P4's
 BitScrambler demodulates) and U85Q: also full rate, locked, after a bad D0
-(GPIO2) wire was replaced; before that raw IQ found almost no hsyncs.
+(GPIO2) wire was replaced; before that raw IQ found almost no hsyncs. (Raw IQ
+is retired since 2026-11-30.)
 
 ## Pipeline
 
@@ -85,15 +86,19 @@ waiting for the next frame of a 90 Hz display (up to 11 ms).
 As [P4LINK.md](P4LINK.md), on the Waveshare 40-pin header (Raspberry Pi
 numbering: the 3V3 row is the odd pins), except the UART:
 
-| Signal | C5 GPIO | P4 GPIO | Header pin |
-|---|---|---|---|
-| D0..D2 | 2, 3, 4 | 2, 3, 4 | 21, 19, 18 |
-| D3, D4 | 5, 6 | 32, 33 | 26, 29 |
-| D5, D6, D7 | 7, 26, 27 | 47, 46, 45 | 37, 36, 40 |
-| Clock | 8 | 20 | 13 (GND 14 next to it) |
-| C5 TX -> P4 RX | 11 | **21** | **11** |
-| P4 TX -> C5 RX | 12 | **22** | **12** |
-| GND | GND | GND | 14, 30, 34, 39 |
+| Signal | C5 row board GPIO | C5 FireBeetle GPIO | P4 GPIO | Header pin |
+|---|---|---|---|---|
+| D0..D2 | 5, 6, 7 | 2, 3, 4 | 2, 3, 4 | 21, 19, 18 |
+| D3, D4 | 8, 9 | 5, 6 | 32, 33 | 26, 29 |
+| D5 | 10 | 7 | 47 | 37 |
+| Clock | 4 | 8 | 20 | 13 (GND 14 next to it) |
+| C5 TX -> P4 RX | 11 (TX) | 11 | **21** | **11** |
+| P4 TX -> C5 RX | 12 (RX) | 12 | **22** | **12** |
+| GND | GND | GND | GND | 14, 30, 34, 39 |
+
+Since 2026-11-30 the bus is the C5's six code bits only (the raw-IQ link,
+with D6/D7 on P4 GPIO46/45, header pins 36/40, is retired: P4LINK.md); the
+row board is the C5 board P4LINK.md describes.
 
 GPIO37/38 (header TXD/RXD) carry the board's own CH343 USB-UART: its TX held
 GPIO38 against the C5's even with its USB unplugged, and the P4 never heard
@@ -114,6 +119,12 @@ cd p4
 idf.py -B build-quest -DSDKCONFIG=build-quest/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.quest.defaults" build
 idf.py -B build-quest -p PORT flash
 ```
+
+`p4/sdkconfig.defaults` now targets a P4 of revision 3 or later. The
+existing `build-quest/sdkconfig` keeps the early-revision setting it was
+made with; from a fresh one, add `sdkconfig.rev-less-v3.defaults` to the
+defaults if this board's P4 is older than v3 (esptool prints the chip
+revision when it flashes).
 
 Console on the board's USB Serial/JTAG Type-C port (opening it resets the
 board). `STREAM` lines: client, `raw=1` (rows past lwIP), rows sent,

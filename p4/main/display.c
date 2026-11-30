@@ -11,7 +11,15 @@
  * adds the overlays and the settings column, the panel gets it, and the task
  * waits for the panel's refresh to finish before touching the other one, so
  * the picture never tears. The CPU conversion this replaces took 77-98 ms a
- * picture (11 per second, board 2026-10-31). */
+ * picture (11 per second, board 2026-10-31).
+ *
+ * The panel refreshes at 50 Hz for PAL and 59.94 Hz for NTSC (the vendor
+ * timing gives 60.9 Hz), so every picture stays the same number of
+ * refreshes: on 60.9 Hz a 25/s PAL picture stayed 2 or 3, and 7-8 % of them
+ * 1 or 4 (board 2026-11-30). display_set_refresh() follows the operator's
+ * esp32_usb_cd_player (components/jc1060p470_v2/jc1060p470_v2.c,
+ * board_lcd_set_refresh, Unlicense OR CC0-1.0): only the vertical front
+ * porch changes, on the DSI host and the bridge. */
 #include "display.h"
 #include <string.h>
 #include "board.h"
@@ -24,6 +32,9 @@
 #include "esp_check.h"
 #include "esp_lcd_jd9165.h"
 #include "hal/axi_icm_ll.h"
+#include "hal/mipi_dsi_brg_ll.h"
+#include "hal/mipi_dsi_host_ll.h"
+#include <math.h>
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
@@ -110,17 +121,35 @@ static uint32_t s_ppa_errors;
 #define BL_LEDC_CH      LEDC_CHANNEL_0
 #define BL_LEDC_TIMER   LEDC_TIMER_1
 
+/* Panel timing (vendor). The DPI clock is PLL_F240M divided by an integer:
+ * 52 MHz requested -> 240/5 = 48 MHz. The IDF HAL keeps the requested rate
+ * by shortening the bridge's line to 48/52 x 1344 = 1241 clocks, so the
+ * vendor timing refreshes at 48e6 / (1241 x 635) = 60.9 Hz. */
+#define DPI_CLK_MHZ_REQ 52
+#define H_PW            24
+#define H_BP            136
+#define H_FP            160
+#define V_PW            2
+#define V_BP            21
+#define V_FP            12
+
 /* Panel frame timing, from the DMA's end-of-frame interrupt (which also
  * restarts the DMA): frames that ended more than 1 ms late, and the longest. */
-static volatile uint32_t s_late_frames, s_max_frame_us;
+static volatile uint32_t s_late_frames, s_max_frame_us, s_refreshes;
+static volatile uint32_t s_frame_period_us = 16420;   /* the current refresh period */
+static float s_refresh_hz;
+/* Cadence: how many panel refreshes each new picture stayed on screen
+ * (bins 1, 2, 3, 4, 5+), since the last display_cadence() call. */
+static uint32_t s_cadence[5];
 static IRAM_ATTR bool on_refresh_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata, void *ctx)
 {
     static int64_t last;
+    ++s_refreshes;
     const int64_t now = esp_timer_get_time();
     if (last) {
         const uint32_t d = (uint32_t)(now - last);
         if (d > s_max_frame_us) s_max_frame_us = d;
-        if (d > 16400u + 1000u) ++s_late_frames;
+        if (d > s_frame_period_us + 1000u) ++s_late_frames;
     }
     last = now;
     BaseType_t woken = pdFALSE;
@@ -142,19 +171,19 @@ static esp_err_t panel_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi_cfg, &io), TAG, "DBI io");
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-        .dpi_clock_freq_mhz = 52,
+        .dpi_clock_freq_mhz = DPI_CLK_MHZ_REQ,
         .virtual_channel = 0,
         .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
         .num_fbs = 2,
         .video_timing = {
             .h_size = LCD_H_RES,
             .v_size = LCD_V_RES,
-            .hsync_back_porch = 136,
-            .hsync_pulse_width = 24,
-            .hsync_front_porch = 160,
-            .vsync_back_porch = 21,
-            .vsync_pulse_width = 2,
-            .vsync_front_porch = 12,
+            .hsync_back_porch = H_BP,
+            .hsync_pulse_width = H_PW,
+            .hsync_front_porch = H_FP,
+            .vsync_back_porch = V_BP,
+            .vsync_pulse_width = V_PW,
+            .vsync_front_porch = V_FP,
         },
         .flags.use_dma2d = true,
     };
@@ -218,6 +247,35 @@ uint32_t display_uvc_ppa_us(void) { return s_uvc_ppa_us; }
 uint32_t display_draw_us(void) { return s_draw_us; }
 uint32_t display_ppa_errors(void) { return s_ppa_errors; }
 
+/* The panel's refresh rate by its vertical front porch (0: the vendor
+ * timing); returns the rate reached. Slower than the vendor's only. */
+static float display_set_refresh(float hz)
+{
+    const float div = roundf(240.0f / DPI_CLK_MHZ_REQ);
+    const float clk = 240e6f / div;
+    const uint32_t h_total_req = H_PW + H_BP + LCD_H_RES + H_FP;
+    const uint32_t h_total = (uint32_t)lroundf(clk / (DPI_CLK_MHZ_REQ * 1e6f) * h_total_req);   /* as the HAL compensates it */
+    const uint32_t v_fixed = V_PW + V_BP + LCD_V_RES;
+    uint32_t v_total = hz > 0 ? (uint32_t)lroundf(clk / (h_total * hz)) : v_fixed + V_FP;
+    if (v_total < v_fixed + V_FP) v_total = v_fixed + V_FP;
+    const uint32_t vfp = v_total - v_fixed;
+    mipi_dsi_host_ll_dpi_set_vertical_timing(&MIPI_DSI_HOST, V_PW, V_BP, LCD_V_RES, vfp);
+    mipi_dsi_brg_ll_set_vertical_timing(&MIPI_DSI_BRIDGE, V_PW, V_BP, LCD_V_RES, vfp);
+    mipi_dsi_brg_ll_update_dpi_config(&MIPI_DSI_BRIDGE);
+    const float real = clk / ((float)h_total * v_total);
+    s_frame_period_us = (uint32_t)lroundf(1e6f / real);
+    s_refresh_hz = real;
+    ESP_LOGI(TAG, "refresh %.2f Hz requested: vfp %lu -> %.3f Hz", (double)hz, (unsigned long)vfp, (double)real);
+    return real;
+}
+
+float display_refresh_hz(void) { return s_refresh_hz; }
+
+void display_cadence(uint32_t bins[5])
+{
+    for (int k = 0; k < 5; ++k) { bins[k] = s_cadence[k]; s_cadence[k] = 0; }
+}
+
 uint32_t display_late_frames(uint32_t *max_us)
 {
     *max_us = s_max_frame_us;
@@ -228,22 +286,29 @@ uint32_t display_late_frames(uint32_t *max_us)
 /* The PPA converts a frame (512 x 576/480 YUV420, BT.601 full range) to
  * RGB565 and scales it by exact 1/16 steps: 25/16 across (800 columns),
  * NTSC 20/16 down (600 rows), PAL 17/16 down from the middle 564 lines (599
- * rows; YUV420 needs even blocks, 6 lines of overscan go). */
+ * rows; YUV420 needs even blocks, 6 lines of overscan go). *rows_y0 and
+ * *rows get the output rows it covers. */
 static esp_err_t scale_frame(const cvbs_frame_t *f, void *out, uint32_t out_w, uint32_t out_h, size_t out_size,
-                             ppa_client_handle_t client, ppa_trans_mode_t mode)
+                             ppa_client_handle_t client, ppa_trans_mode_t mode, int *rows_y0, int *rows)
 {
-    /* 576 PAL, 480 NTSC; a progressive field 288 / 240: 34/16 from the
-     * middle 282 rows, 40/16 (600 rows). */
+    /* 576 PAL, 480 NTSC; a field (progressive or bob) 288 / 240: 34/16 from
+     * the middle 282 rows (599), 40/16 (600 rows). A bob field sits half a
+     * frame line lower when it is the bottom one: one output row (PAL 1.06,
+     * NTSC 1.25 exactly); NTSC's then take 238 rows (595) so it fits. */
     const int h = f->height;
-    const uint32_t bh = h == 576 ? 564 : h == 288 ? 282 : (uint32_t)h, by = h == 576 ? 6 : h == 288 ? 2 : 0;
+    const bool bob = f->field >= 0;
+    const uint32_t bh = h == 576 ? 564 : h == 288 ? 282 : h == 240 && bob ? 238 : (uint32_t)h;
+    const uint32_t by = h == 576 ? 6 : h == 288 ? 2 : 0, oy = bob && f->field ? 1 : 0;
     const float sy = h == 576 ? 17.0f / 16.0f : h == 480 ? 20.0f / 16.0f : h == 288 ? 34.0f / 16.0f : 40.0f / 16.0f;
+    *rows_y0 = (int)oy;
+    *rows = (int)(bh * sy);
     const ppa_srm_oper_config_t c = {
         .in = {.buffer = f->yuv, .pic_w = CVBS_W, .pic_h = (uint32_t)h, .block_w = CVBS_W,
                .block_h = bh, .block_offset_x = 0, .block_offset_y = by,
                .srm_cm = PPA_SRM_COLOR_MODE_YUV420, .yuv_range = PPA_COLOR_RANGE_FULL,
                .yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601},
         .out = {.buffer = out, .buffer_size = out_size, .pic_w = out_w, .pic_h = out_h,
-                .block_offset_x = 0, .block_offset_y = 0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+                .block_offset_x = 0, .block_offset_y = oy, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
         .scale_x = 25.0f / 16.0f,
         .scale_y = sy,
@@ -295,9 +360,20 @@ static void draw_video(int fb_index, const cvbs_frame_t *f)
         return;
     }
     const int64_t t0 = esp_timer_get_time();
-    if (scale_frame(f, fb, LCD_H_RES, LCD_V_RES, fb_bytes, s_ppa, PPA_TRANS_MODE_BLOCKING) != ESP_OK) ++s_ppa_errors;
+    int y0 = 0, rows = VIDEO_H;
+    if (scale_frame(f, fb, LCD_H_RES, LCD_V_RES, fb_bytes, s_ppa, PPA_TRANS_MODE_BLOCKING, &y0, &rows) != ESP_OK)
+        ++s_ppa_errors;
     s_panel_us = (uint32_t)(esp_timer_get_time() - t0);
     if ((VIDEO_W * 2) % s_line) display_invalidate(fb, 0, VIDEO_H, VIDEO_W - 1, VIDEO_W);
+    /* Rows the picture left out (a bob field's half-line shift, the last
+     * row at 17/16): black, or this buffer's older picture would show
+     * there. The CPU writes them, then back from its cache. */
+    for (int y = 0; y < VIDEO_H; ++y) {
+        if (y >= y0 && y < y0 + rows) continue;
+        uint16_t *const r = fb + (size_t)y * LCD_H_RES;
+        memset(r, 0, VIDEO_W * 2);
+        (void)esp_cache_msync(r, (VIDEO_W * 2 + s_line - 1) / s_line * s_line, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    }
     /* The UVC picture: the panel's video area copied by the PPA's blend
      * engine, which runs beside the scale engine, while the CPU draws the
      * column (it ends, uvc_ppa_done, long before this buffer is drawn
@@ -336,11 +412,25 @@ static void render_task(void *arg)
     int back = 1;
     uint32_t frames = 0;
     int64_t fps_t0 = esp_timer_get_time(), last_draw = 0;
+    uint32_t shown_at = 0;
+    int panel_pal = -1;   /* the standard the refresh rate is set for */
+    cvbs_set_ready_task(xTaskGetCurrentTaskHandle());
     for (;;) {
-        bool fresh = false;
-        for (int k = 0; k < 8 && !fresh; ++k) {
-            if (cvbs_acquire(&frame)) fresh = have = true;
-            else vTaskDelay(pdMS_TO_TICKS(5));
+        /* Woken by the decoder's copier as soon as a frame is complete;
+         * 60 ms without one (longer than a PAL picture's 40): the settings
+         * column may still need a redraw. At 40 ms that timeout often ran
+         * out just before a picture and the column-only redraw cost it a
+         * refresh: pictures held 1 and 4 refreshes (board 2026-11-30). */
+        bool fresh = cvbs_acquire(&frame);
+        if (!fresh) {
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60));
+            fresh = cvbs_acquire(&frame);
+        }
+        if (fresh) have = true;
+        /* The refresh rate follows the picture: 50 Hz PAL, 59.94 Hz NTSC. */
+        if (fresh && frame.pal != panel_pal) {
+            panel_pal = frame.pal;
+            (void)display_set_refresh(frame.pal ? 50.0f : 59.94f);
         }
         const int64_t now = esp_timer_get_time();
         if (!fresh && now - last_draw < 100000 && !ui_dirty(back)) continue;
@@ -353,6 +443,11 @@ static void render_task(void *arg)
         (void)esp_lcd_panel_draw_bitmap(s_panel, 0, 0, LCD_H_RES, LCD_V_RES, s_fb[back]);
         /* The panel switches buffers at the end of its current refresh. */
         (void)xSemaphoreTake(s_refresh, pdMS_TO_TICKS(40));
+        if (fresh) {
+            const uint32_t r = s_refreshes, n = r - shown_at;
+            if (shown_at && n) ++s_cadence[n < 5 ? n - 1 : 4];
+            shown_at = r;
+        }
         back ^= 1;
         ++frames;
         if (now - fps_t0 >= 1000000) {

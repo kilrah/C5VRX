@@ -1,12 +1,10 @@
 /* C5VRX P4 display by Twotoz and the C5VRX contributors: capture and
  * composite decode of the C5's DAC codes (docs/P4LINK.md).
  *
- * Bus: the C5's PARLIO TX sends, with its clock, either its U80P64-R1 (or
- * U85Q) output, six-bit codes at 40 MHz with every code twice ([D,D], unique
- * CVBS at 20 MS/s), or (decoder RAW) its raw ring, Q4/I4 at 40 MS/s, which
- * this P4's BitScrambler decodes to the same [D,D] codes on the way in (see
- * "Raw IQ" below). PARLIO RX here samples it on that clock into a ring in
- * internal RAM.
+ * Bus: the C5's PARLIO TX sends its U80P64-R1 (or U85Q) output, six-bit
+ * codes at 40 MHz with every code twice ([D,D], unique CVBS at 20 MS/s), and
+ * its clock. PARLIO RX here samples it on that clock into a ring in internal
+ * RAM.
  *
  * The continuous receive follows zerowidth's p4usb decoder (fork
  * zerowidth/C5VRX, branch p4usb, commit 3dfac08, p4usb/main/decode.c): whole
@@ -33,7 +31,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "board.h"
-#include "driver/bitscrambler.h"
 #include "driver/gpio.h"
 #include "driver/parlio_rx.h"
 #include "esp_cache.h"
@@ -45,7 +42,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/dma_types.h"
-#include "link.h"
 #ifdef __riscv
 #include "sdkconfig.h"
 #endif
@@ -54,6 +50,7 @@
 #endif
 #include "soc/axi_dma_struct.h"
 #ifdef __riscv
+#include "soc/bitscrambler_peri_select.h"
 #include "soc/hp_system_struct.h"
 #endif
 #include "soc/gdma_channel.h"
@@ -82,20 +79,6 @@ static size_t s_cache_align = 64;
 static TaskHandle_t s_task;        /* decode task */
 static volatile bool s_edge_neg, s_restart;
 
-/* Raw IQ (the C5's decoder RAW): the bus carries the C5's ring bytes, Q4/I4
- * at 40 MS/s, and the P4's BitScrambler runs U80P64-R1 between PARLIO RX and
- * its DMA (p64_rx.bsasm, a copy of the C5's main/p64.bsasm), so the ring
- * holds the same [D,D] codes as with the C5's own decoder and nothing after
- * it changes. p4usb (zerowidth/C5VRX 3dfac08, p4usb/main/decode.c) showed a
- * BitScrambler in this receive path on the P4. Its output keeps the input's
- * bits 6..7 (I's high bits): a C5 menu raster (codes 0..63) through the
- * decoder has none, so the menu switches back to codes in a few ms; the
- * C5's status (dem=RAW) decides the rest. */
-BITSCRAMBLER_PROGRAM(s_p64_rx, "p64_rx");
-static bitscrambler_handle_t s_bs;
-static bool s_iq;                    /* the running capture decodes raw IQ */
-static volatile bool s_iq_want;
-static uint32_t s_act_n, s_act_hits, s_act_permille, s_mode_votes, s_mode_switches, s_bs_errors;
 
 /* ---- decode, 10 MS/s ---- */
 #define FS_HZ           10000000
@@ -138,6 +121,12 @@ static uint32_t s_coasts, s_late_vs;           /* TEMP: fields coasted without a
 #define VS_REACQUIRE    3
 static int s_vs_missed;              /* fields in a row without a vertical sync in the window */
 static bool s_w_prog, s_frame_prog;
+/* Bob (cvbs_set_deinterlace): an interlaced field goes into its buffer as its
+ * own rows like a progressive one and is published alone; s_w_field / s_frame_field
+ * say which field it is (0 top, 1 bottom; -1 a frame or a progressive field)
+ * so the display can shift the bottom one down by half a frame line. */
+static volatile bool s_bob;
+static int s_w_field = -1, s_frame_field = -1;
 static uint32_t s_flog[32], s_flog_n, s_rows_field, s_pub_flag;   /* TEMP field log */
 static uint32_t s_black_field, s_bflog[32], s_hsync_field;   /* the frame being written / the newest is progressive */
            /* fields in a row with the same parity: progressive */
@@ -255,37 +244,8 @@ static void mute_rom_log(bool mute)
     else esp_rom_install_uart_printf();
 }
 
-static void bs_end(void)
-{
-    if (!s_bs) return;
-    (void)bitscrambler_disable(s_bs);
-    bitscrambler_free(s_bs);
-    s_bs = NULL;
-}
-
-/* Raw IQ: the decoder between PARLIO RX and the DMA, before the RX starts
- * (as p4usb's start_bs). A failure falls back to the code bus. */
-static void bs_begin(void)
-{
-    if (!s_iq) return;
-    const bitscrambler_config_t cfg = {.dir = BITSCRAMBLER_DIR_RX, .attach_to = SOC_BITSCRAMBLER_ATTACH_PARL_IO};
-    esp_err_t err = bitscrambler_new(&cfg, &s_bs);
-    if (err == ESP_OK) err = bitscrambler_enable(s_bs);
-    if (err == ESP_OK) err = bitscrambler_load_program(s_bs, s_p64_rx);
-    if (err == ESP_OK) err = bitscrambler_reset(s_bs);
-    if (err == ESP_OK) err = bitscrambler_start(s_bs);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "BitScrambler: %s, raw IQ off", esp_err_to_name(err));
-        ++s_bs_errors;
-        if (s_bs) bitscrambler_free(s_bs);
-        s_bs = NULL;
-        s_iq = false;
-    }
-}
-
 static esp_err_t rx_begin(void)
 {
-    bs_begin();
     const parlio_rx_soft_delimiter_config_t dcfg = {
         .sample_edge = s_edge_neg ? PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
@@ -321,7 +281,6 @@ static void rx_end(void)
     (void)parlio_rx_unit_disable(s_rx);
     (void)parlio_del_rx_delimiter(s_delim);
     s_delim = NULL;
-    bs_end();
 }
 
 static esp_err_t rx_create(void)
@@ -459,6 +418,7 @@ static IRAM_ATTR void publish_frame(void)
     portENTER_CRITICAL(&s_lock);
     s_ready_idx = s_w_idx;
     s_frame_prog = s_w_prog;
+    s_frame_field = s_w_field;
     s_pub_head[s_w_idx] = s_row_head;
     for (int k = 0; k < 3; ++k)
         if (k != s_ready_idx && k != s_held_idx) { s_w_idx = k; break; }
@@ -472,14 +432,15 @@ static IRAM_ATTR void publish_frame(void)
  * fields of one parity in a row (the source skips half a line about once in
  * 16-32 fields, board 2026-10-31) the next frame held one fresh field and
  * the other's rows from three frames back, and the picture's bottom jumped.
- * Such a frame takes one more field instead (a repeated picture). */
+ * Such a frame takes one more field instead (a repeated picture). Bob:
+ * every field goes out on its own. */
 static int s_frame_fields;
 static uint16_t s_field_no;          /* every field, for the network stream */
 static IRAM_ATTR void field_end(bool frame_end)
 {
     ++s_field_no;
     ++s_frame_fields;
-    if (frame_end && (s_same_parity >= 2 || s_frame_fields >= 2)) {
+    if (s_bob || (frame_end && (s_same_parity >= 2 || s_frame_fields >= 2))) {
         publish_frame();
         s_frame_fields = 0;
     }
@@ -634,10 +595,32 @@ static void row_send(uint8_t *dst, uint8_t *flush)
 }
 
 #if !CONFIG_C5VRX_P4_QUEST   /* the Quest build sends rows, it builds no frames */
+/* The renderer (cvbs_set_ready_task): woken once per published frame, as
+ * soon as the copier has its last rows in PSRAM (cvbs_acquire's condition).
+ * A 5 ms poll there showed 47-48 of 50 bob fields (board 2026-11-30). */
+static TaskHandle_t s_ready_task;
+static uint32_t s_woken_seq;
+static void wake_renderer(void)
+{
+    if (!s_ready_task) return;
+    bool wake = false;
+    portENTER_CRITICAL(&s_lock);
+    if (s_ready_idx >= 0 && s_seq != s_woken_seq &&
+        (int32_t)(__atomic_load_n(&s_row_tail, __ATOMIC_ACQUIRE) - s_pub_head[s_ready_idx]) >= 0) {
+        s_woken_seq = s_seq;
+        wake = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (wake) xTaskNotifyGive(s_ready_task);
+}
+
+void cvbs_set_ready_task(TaskHandle_t task) { s_ready_task = task; }
+
 static void copier_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        wake_renderer();
         /* At most 24 rows a pass, then the lower tasks get the core. */
         for (int n = 0; n < 24 && s_row_tail != __atomic_load_n(&s_row_head, __ATOMIC_ACQUIRE); ++n) {
             const uint32_t k = s_row_tail % ROW_BUFS;
@@ -647,6 +630,7 @@ static void copier_task(void *arg)
             __atomic_store_n(&s_row_tail, s_row_tail + 1u, __ATOMIC_RELEASE);
             ++s_rows_copied;
         }
+        wake_renderer();
         vTaskDelay(1);
     }
 }
@@ -908,15 +892,20 @@ static IRAM_ATTR void process_line(int64_t l, bool hsync_valid)
      * build, some cameras) goes into the frame as its own rows; the PPA
      * scales it twice as much (display.c). Doubling its lines here doubled
      * the rows to copy, and the decoder fell behind (board 2026-10-31). */
-    const bool prog = s_same_parity >= 2;
-    s_w_prog = prog;
-    const int first_active = s_frame_pal ? (s_parity && !prog ? 23 : 22) : 17;
-    const int k = s_line_in_field - first_active;
-    if (!s_locked || k < 0 || k >= height / 2) return;
+    const bool src_prog = s_same_parity >= 2;
+    /* Bob: an interlaced field the same way, published alone (field_end). */
+    const bool bob = s_bob && !src_prog;
+    const bool prog = src_prog || bob;
     /* PAL: the field starting on a whole line is the top one; NTSC: the
      * half-line field. */
     const int top_parity = s_frame_pal ? 0 : 1;
-    const int row = prog ? k : 2 * k + ((s_parity != top_parity) ^ s_swap);
+    const int bottom = (s_parity != top_parity) ^ s_swap;
+    s_w_prog = prog;
+    s_w_field = bob ? bottom : -1;
+    const int first_active = s_frame_pal ? (s_parity && !src_prog ? 23 : 22) : 17;
+    const int k = s_line_in_field - first_active;
+    if (!s_locked || k < 0 || k >= height / 2) return;
+    const int row = prog ? k : 2 * k + bottom;
 #if CONFIG_C5VRX_P4_QUEST
     {   /* The line leaves at once: Y, and Cb and Cr at window resolution. */
         stream_row_t *r = stream_row_get();
@@ -937,7 +926,7 @@ static IRAM_ATTR void process_line(int64_t l, bool hsync_valid)
         r->row = (uint16_t)row;
         r->field = s_field_no;
         r->height = (uint16_t)height;
-        r->flags = (uint8_t)((s_frame_pal ? STREAM_ROW_PAL : 0) | (prog ? STREAM_ROW_PROG : 0) |
+        r->flags = (uint8_t)((s_frame_pal ? STREAM_ROW_PAL : 0) | (src_prog ? STREAM_ROW_PROG : 0) |
                              (colour ? STREAM_ROW_COLOUR : 0));
         r->t_us = (uint32_t)esp_timer_get_time();
         stream_row_put();
@@ -1074,9 +1063,6 @@ static IRAM_ATTR bool fill_history(void)
          * new bytes loses nothing. */
         const uint32_t al = (uint32_t)s_cache_align, lo = s_rd / al * al, hi = (s_rd + n + al - 1u) / al * al;
         (void)esp_cache_msync(s_ring + lo, (hi < RING_BYTES ? hi : RING_BYTES) - lo, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-        /* Bits 6..7 on one byte in 64, alternately even and odd: about
-         * 50-75 % set for live IQ, none for six-bit codes (mode_vote). */
-        for (uint32_t k = (s_act_n & 1u); k < n; k += 64u) { s_act_hits += (s_ring[s_rd + k] & 0xC0u) != 0; ++s_act_n; }
         /* 64 ring bytes -> 32 codes (raw) and 16 sums (history) a step, in
          * PIE (fill.S). n and s_rd are multiples of 64 (4032-byte nodes are
          * 63 groups), so s_hw stays a multiple of 16, both histories' writes
@@ -1099,38 +1085,15 @@ static IRAM_ATTR bool fill_history(void)
     return more;
 }
 
-/* Every 256 sampled bytes (16 KB, 0.4 ms): raw IQ wanted while the C5
- * says RAW and the bus (after the decoder, in raw mode) shows I's high bits
- * on at least 1/8 of the bytes; codes otherwise. Four votes in a row (eight
- * towards raw) restart the capture in the other mode; with the link down
- * raw stays only while it looks live. */
-static void mode_vote(void)
-{
-    if (s_act_n < 256u) return;
-    s_act_permille = s_act_hits * 1000u / s_act_n;
-    const bool active = s_act_hits * 8u >= s_act_n;
-    s_act_n = s_act_hits = 0;
-    const int dem = link_raw_iq();
-    const bool want = s_bs_errors < 3u && (dem > 0 ? active : dem < 0 && s_iq && active);
-    if (want == s_iq) { s_mode_votes = 0; return; }
-    if (++s_mode_votes < (want ? 8u : 4u)) return;
-    s_mode_votes = 0;
-    s_iq_want = want;
-    s_restart = true;
-}
-
 /* Core 0: ring -> history. Woken by the receive's node interrupts. */
 static void fill_task(void *arg)
 {
     (void)arg;
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
-        mode_vote();
         if (s_restart) {
             s_restart = false;
-            if (s_iq_want != s_iq) ++s_mode_switches;
             rx_end();
-            s_iq = s_iq_want;
             esp_err_t err = rx_begin();
             ++s_restarts;
             s_resync = true;
@@ -1181,9 +1144,9 @@ esp_err_t cvbs_start(void)
     if (!s_ring || !s_frames[0] || !s_frames[1] || !s_frames[2]) return ESP_ERR_NO_MEM;
 #ifdef __riscv
     /* A reset through USB (flashing) keeps PARLIO RX routed through the
-     * BitScrambler if raw IQ ran before: the code bus then went into a
-     * stopped BitScrambler and no data came until a reset by the button
-     * (board 2026-11-01). The driver clears it only in bitscrambler_free(). */
+     * BitScrambler if a firmware with the retired raw-IQ link ran before:
+     * the code bus then went into a stopped BitScrambler and no data came
+     * until a reset by the button (board 2026-11-01). */
     if (HP_SYSTEM.bitscrambler_peri_sel.bitscrambler_peri_rx_sel == SOC_BITSCRAMBLER_ATTACH_PARL_IO) {
         ESP_LOGW(TAG, "receive still routed through the BitScrambler (%u): cleared",
                  (unsigned)HP_SYSTEM.bitscrambler_peri_sel.bitscrambler_peri_rx_sel);
@@ -1221,6 +1184,7 @@ bool cvbs_acquire(cvbs_frame_t *f)
         f->yuv = s_frames[s_held_idx];
         f->pal = s_frame_pal;
         f->height = (s_frame_pal ? 576 : 480) / (s_frame_prog ? 2 : 1);
+        f->field = s_frame_prog ? s_frame_field : -1;
         f->seq = s_seq;
         got = true;
     }
@@ -1249,7 +1213,6 @@ void cvbs_get_stats(cvbs_stats_t *s)
     s->sync_level = s_sync;
     s->blank_level = s_blank;
     s->clock = esp_timer_get_time() - s_last_data_us < 100000;
-    s->raw_iq = s_iq;
 }
 
 void cvbs_set_picture(int contrast_pct, int brightness)
@@ -1260,6 +1223,7 @@ void cvbs_set_picture(int contrast_pct, int brightness)
 }
 
 void cvbs_set_field_swap(bool swap) { s_swap = swap; }
+void cvbs_set_deinterlace(bool bob) { s_bob = bob; }
 void cvbs_set_saturation(int pct) { s_saturation = pct; }
 
 void cvbs_set_sample_edge_neg(bool neg)
@@ -1296,9 +1260,7 @@ void cvbs_debug_print(void)
         }
         n += snprintf(act + n, sizeof(act) - (size_t)n, "%sg%d:%d", p ? "," : "", pin, changes);
     }
-    printf("FILL pie=%d bus=%s c5dem=%d act=%lu%% switches=%lu bs_errors=%lu\n", s_fill_pie,
-           s_iq ? "raw-iq" : "codes", link_raw_iq(), (unsigned long)(s_act_permille / 10), (unsigned long)s_mode_switches,
-           (unsigned long)s_bs_errors);
+    printf("FILL pie=%d\n", s_fill_pie);
     printf("FLOG lines/rows/hsyncs:");
     for (int i = 0; i < 32; ++i) {
         const uint32_t v = s_flog[(s_flog_n + i) & 31];
