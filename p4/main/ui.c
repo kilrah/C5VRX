@@ -50,14 +50,15 @@ static const char *TAG = "ui";
 
 /* ---------------- display settings (P4 NVS) ---------------- */
 
-enum { S_BACKLIGHT, S_CONTRAST, S_BRIGHT, S_SAT, S_SWAP, S_EDGE, S_COUNT };
+enum { S_BACKLIGHT, S_CONTRAST, S_BRIGHT, S_SAT, S_SWAP, S_EDGE, S_DEINT, S_COUNT };
 static struct { const char *key; int value, min, max, step; } s_set[S_COUNT] = {
     [S_BACKLIGHT] = {"backlight", 100, 10, 100, 10},
     [S_CONTRAST]  = {"contrast", 100, 50, 200, 10},
     [S_BRIGHT]    = {"bright", 0, -64, 64, 8},
     [S_SAT]       = {"sat", 30, 0, 200, 10},     /* 30 %: the FPV link's chroma is noisy (board 2026-10-31) */
     [S_SWAP]      = {"swap", 0, 0, 1, 1},
-    [S_EDGE]      = {"edge", 0, 0, 1, 1},
+    [S_EDGE]      = {"edge", 0, 0, 1, 1},     /* kept from NVS; no longer on screen (DEINT took its button) */
+    [S_DEINT]     = {"deint", 0, 0, 1, 1},    /* bob deinterlacing */
 };
 static int64_t s_dirty_since;
 
@@ -69,6 +70,7 @@ static void apply(int id)
     case S_SAT: cvbs_set_saturation(s_set[S_SAT].value); break;
     case S_SWAP: cvbs_set_field_swap(s_set[S_SWAP].value); break;
     case S_EDGE: cvbs_set_sample_edge_neg(s_set[S_EDGE].value); break;
+    case S_DEINT: cvbs_set_deinterlace(s_set[S_DEINT].value); break;
     default: break;
     }
 }
@@ -238,8 +240,8 @@ static void rows_for(const c5_status_t *st, row_t r[ROWS])
         if (s_set[S_SAT].value) snprintf(r[3].value, sizeof(r[3].value), "%d%%", s_set[S_SAT].value);
         else strcpy(r[3].value, "B/W");
         r[4] = (row_t){.kind = ROW_PAIR, .label = "CAL QUICK", .value = "CAL FULL"};
-        r[5] = (row_t){.kind = ROW_PAIR, .hi = {s_set[S_EDGE].value, s_set[S_SWAP].value}};
-        strcpy(r[5].label, s_set[S_EDGE].value ? "CLK FALL" : "CLK RISE");
+        r[5] = (row_t){.kind = ROW_PAIR, .hi = {s_set[S_DEINT].value, s_set[S_SWAP].value}};
+        strcpy(r[5].label, s_set[S_DEINT].value ? "DEINT BOB" : "DEINT OFF");
         strcpy(r[5].value, s_set[S_SWAP].value ? "FIELDS SWAP" : "FIELDS STD");
         r[6] = (row_t){.kind = ROW_PAIR, .value = "< BACK"};
         snprintf(r[6].label, sizeof(r[6].label), "%s", st->online ? st->demod : "--");
@@ -280,13 +282,22 @@ static void draw_status(uint16_t *fb, const c5_status_t *st)
     text(fb, x0, 130, buf, 2, COL_LABEL);
 }
 
-static void draw_panel(uint16_t *fb, const c5_status_t *st)
+/* The column in two parts: the status block (every status line, 4 a second)
+ * and the button rows (only when what they show changes). The whole column
+ * took ~12 ms of CPU drawing into PSRAM, 8 times a second (each status line
+ * dirtied both frame buffers), and a picture drawn with it then missed its
+ * panel refresh now and then (board 2026-11-30). */
+static void draw_status_block(uint16_t *fb, const c5_status_t *st)
 {
-    fill(fb, PANEL_X0, 0, PANEL_W, LCD_V_RES, COL_BG);
-    fill(fb, PANEL_X0, 0, 1, LCD_V_RES, COL_LINE);
+    fill(fb, PANEL_X0, 0, PANEL_W, STATUS_H, COL_BG);
+    fill(fb, PANEL_X0, 0, 1, STATUS_H, COL_LINE);
     draw_status(fb, st);
-    row_t r[ROWS];
-    rows_for(st, r);
+}
+
+static void draw_rows(uint16_t *fb, const row_t r[ROWS])
+{
+    fill(fb, PANEL_X0, STATUS_H, PANEL_W, LCD_V_RES - STATUS_H, COL_BG);
+    fill(fb, PANEL_X0, STATUS_H, 1, LCD_V_RES - STATUS_H, COL_LINE);
     const int cx = PANEL_X0 + PANEL_W / 2;
     for (int i = 0; i < ROWS; ++i) {
         const int y0 = STATUS_H + i * ROW_H;
@@ -335,26 +346,46 @@ static void draw_overlay(uint16_t *fb, const c5_status_t *st)
     text(fb, (VIDEO_W - w) / 2 + 8, VIDEO_H - 42, msg, 3, COL_WARN);
 }
 
-static uint32_t s_drawn[2];
+static uint32_t s_drawn_status[2], s_drawn_rows[2];
 
-static uint32_t current_version(void)
+static uint32_t status_version(const c5_status_t *st) { return s_version * 7919u + st->seq * 31u + st->online; }
+
+/* The rows' content (rows_for clears the array, so the bytes are defined). */
+static uint32_t rows_version(const row_t r[ROWS])
+{
+    uint32_t h = 2166136261u ^ (uint32_t)s_page;
+    const uint8_t *p = (const uint8_t *)r;
+    for (size_t i = 0; i < sizeof(row_t) * ROWS; ++i) h = (h ^ p[i]) * 16777619u;
+    return h | 1u;
+}
+
+bool ui_dirty(int fb_index)
 {
     c5_status_t st;
     link_status(&st);
-    return s_version * 7919u + st.seq * 31u + st.online;
+    row_t r[ROWS];
+    rows_for(&st, r);
+    return s_drawn_status[fb_index & 1] != status_version(&st) || s_drawn_rows[fb_index & 1] != rows_version(r);
 }
-
-bool ui_dirty(int fb_index) { return s_drawn[fb_index & 1] != current_version(); }
 
 void ui_draw(uint16_t *fb, int fb_index)
 {
     c5_status_t st;
     link_status(&st);
     draw_overlay(fb, &st);
-    const uint32_t v = current_version();
-    if (s_drawn[fb_index & 1] == v) return;
-    draw_panel(fb, &st);
-    s_drawn[fb_index & 1] = v;
+    const int i = fb_index & 1;
+    const uint32_t sv = status_version(&st);
+    if (s_drawn_status[i] != sv) {
+        draw_status_block(fb, &st);
+        s_drawn_status[i] = sv;
+    }
+    row_t r[ROWS];
+    rows_for(&st, r);
+    const uint32_t rv = rows_version(r);
+    if (s_drawn_rows[i] != rv) {
+        draw_rows(fb, r);
+        s_drawn_rows[i] = rv;
+    }
 }
 
 /* ---------------- touch ---------------- */
@@ -406,8 +437,8 @@ static void press(int x, int y, bool repeat)
                 change(row == 0 ? S_BACKLIGHT : row == 1 ? S_CONTRAST : row == 2 ? S_BRIGHT : S_SAT, minus ? -1 : 1);
             break;
         case 4: link_key(left ? 'F' : 'B'); break;
-        case 5: change(left ? S_EDGE : S_SWAP, 1); break;
-        case 6: if (left) link_key('m'); else { s_page = PAGE_RX; ++s_version; } break;   /* decoder P64 <-> U85Q */
+        case 5: change(left ? S_DEINT : S_SWAP, 1); break;
+        case 6: if (left) link_key('m'); else { s_page = PAGE_RX; ++s_version; } break;   /* the C5's next decoder */
         default: break;
         }
     }

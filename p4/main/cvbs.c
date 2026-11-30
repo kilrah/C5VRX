@@ -115,6 +115,12 @@ static uint32_t s_coasts, s_late_vs;           /* TEMP: fields coasted without a
 #define VS_REACQUIRE    3
 static int s_vs_missed;              /* fields in a row without a vertical sync in the window */
 static bool s_w_prog, s_frame_prog;
+/* Bob (cvbs_set_deinterlace): an interlaced field goes into its buffer as its
+ * own rows like a progressive one and is published alone; s_w_field / s_frame_field
+ * say which field it is (0 top, 1 bottom; -1 a frame or a progressive field)
+ * so the display can shift the bottom one down by half a frame line. */
+static volatile bool s_bob;
+static int s_w_field = -1, s_frame_field = -1;
 static uint32_t s_flog[32], s_flog_n, s_rows_field, s_pub_flag;   /* TEMP field log */
 static uint32_t s_black_field, s_bflog[32], s_hsync_field;   /* the frame being written / the newest is progressive */
            /* fields in a row with the same parity: progressive */
@@ -406,6 +412,7 @@ static IRAM_ATTR void publish_frame(void)
     portENTER_CRITICAL(&s_lock);
     s_ready_idx = s_w_idx;
     s_frame_prog = s_w_prog;
+    s_frame_field = s_w_field;
     s_pub_head[s_w_idx] = s_row_head;
     for (int k = 0; k < 3; ++k)
         if (k != s_ready_idx && k != s_held_idx) { s_w_idx = k; break; }
@@ -419,12 +426,13 @@ static IRAM_ATTR void publish_frame(void)
  * fields of one parity in a row (the source skips half a line about once in
  * 16-32 fields, board 2026-10-31) the next frame held one fresh field and
  * the other's rows from three frames back, and the picture's bottom jumped.
- * Such a frame takes one more field instead (a repeated picture). */
+ * Such a frame takes one more field instead (a repeated picture). Bob:
+ * every field goes out on its own. */
 static int s_frame_fields;
 static IRAM_ATTR void field_end(bool frame_end)
 {
     ++s_frame_fields;
-    if (frame_end && (s_same_parity >= 2 || s_frame_fields >= 2)) {
+    if (s_bob || (frame_end && (s_same_parity >= 2 || s_frame_fields >= 2))) {
         publish_frame();
         s_frame_fields = 0;
     }
@@ -578,10 +586,32 @@ static void row_send(uint8_t *dst, uint8_t *flush)
     __atomic_store_n(&s_row_head, s_row_head + 1u, __ATOMIC_RELEASE);
 }
 
+/* The renderer (cvbs_set_ready_task): woken once per published frame, as
+ * soon as the copier has its last rows in PSRAM (cvbs_acquire's condition).
+ * A 5 ms poll there showed 47-48 of 50 bob fields (board 2026-11-30). */
+static TaskHandle_t s_ready_task;
+static uint32_t s_woken_seq;
+static void wake_renderer(void)
+{
+    if (!s_ready_task) return;
+    bool wake = false;
+    portENTER_CRITICAL(&s_lock);
+    if (s_ready_idx >= 0 && s_seq != s_woken_seq &&
+        (int32_t)(__atomic_load_n(&s_row_tail, __ATOMIC_ACQUIRE) - s_pub_head[s_ready_idx]) >= 0) {
+        s_woken_seq = s_seq;
+        wake = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (wake) xTaskNotifyGive(s_ready_task);
+}
+
+void cvbs_set_ready_task(TaskHandle_t task) { s_ready_task = task; }
+
 static void copier_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        wake_renderer();
         /* At most 24 rows a pass, then the lower tasks get the core. */
         for (int n = 0; n < 24 && s_row_tail != __atomic_load_n(&s_row_head, __ATOMIC_ACQUIRE); ++n) {
             const uint32_t k = s_row_tail % ROW_BUFS;
@@ -591,6 +621,7 @@ static void copier_task(void *arg)
             __atomic_store_n(&s_row_tail, s_row_tail + 1u, __ATOMIC_RELEASE);
             ++s_rows_copied;
         }
+        wake_renderer();
         vTaskDelay(1);
     }
 }
@@ -845,15 +876,20 @@ static IRAM_ATTR void process_line(int64_t l, bool hsync_valid)
      * build, some cameras) goes into the frame as its own rows; the PPA
      * scales it twice as much (display.c). Doubling its lines here doubled
      * the rows to copy, and the decoder fell behind (board 2026-10-31). */
-    const bool prog = s_same_parity >= 2;
-    s_w_prog = prog;
-    const int first_active = s_frame_pal ? (s_parity && !prog ? 23 : 22) : 17;
-    const int k = s_line_in_field - first_active;
-    if (!s_locked || k < 0 || k >= height / 2) return;
+    const bool src_prog = s_same_parity >= 2;
+    /* Bob: an interlaced field the same way, published alone (field_end). */
+    const bool bob = s_bob && !src_prog;
+    const bool prog = src_prog || bob;
     /* PAL: the field starting on a whole line is the top one; NTSC: the
      * half-line field. */
     const int top_parity = s_frame_pal ? 0 : 1;
-    const int row = prog ? k : 2 * k + ((s_parity != top_parity) ^ s_swap);
+    const int bottom = (s_parity != top_parity) ^ s_swap;
+    s_w_prog = prog;
+    s_w_field = bob ? bottom : -1;
+    const int first_active = s_frame_pal ? (s_parity && !src_prog ? 23 : 22) : 17;
+    const int k = s_line_in_field - first_active;
+    if (!s_locked || k < 0 || k >= height / 2) return;
+    const int row = prog ? k : 2 * k + bottom;
     /* YUV420: Cb on even rows, Cr on odd ones. A progressive field (the
      * C5's menu and boot screen in the P4-link build, some cameras) fills
      * both rows of its line. */
@@ -1102,6 +1138,7 @@ bool cvbs_acquire(cvbs_frame_t *f)
         f->yuv = s_frames[s_held_idx];
         f->pal = s_frame_pal;
         f->height = (s_frame_pal ? 576 : 480) / (s_frame_prog ? 2 : 1);
+        f->field = s_frame_prog ? s_frame_field : -1;
         f->seq = s_seq;
         got = true;
     }
@@ -1140,6 +1177,7 @@ void cvbs_set_picture(int contrast_pct, int brightness)
 }
 
 void cvbs_set_field_swap(bool swap) { s_swap = swap; }
+void cvbs_set_deinterlace(bool bob) { s_bob = bob; }
 void cvbs_set_saturation(int pct) { s_saturation = pct; }
 
 void cvbs_set_sample_edge_neg(bool neg)

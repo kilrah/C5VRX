@@ -45,7 +45,11 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(2000));
         uint32_t max_frame_us;
         const uint32_t late = display_late_frames(&max_frame_us);
-        printf("PANEL late_frames=%lu max_frame_us=%lu\n", (unsigned long)late, (unsigned long)max_frame_us);
+        uint32_t cad[5];
+        display_cadence(cad);
+        printf("PANEL hz=%.2f late_frames=%lu max_frame_us=%lu cadence=%lu/%lu/%lu/%lu/%lu\n", (double)display_refresh_hz(), (unsigned long)late,
+               (unsigned long)max_frame_us, (unsigned long)cad[0], (unsigned long)cad[1], (unsigned long)cad[2],
+               (unsigned long)cad[3], (unsigned long)cad[4]);
         printf("BOOT capture=%s heap_internal=%u largest=%u\n", esp_err_to_name(cvbs_err),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));

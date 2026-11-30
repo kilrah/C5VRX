@@ -178,7 +178,7 @@ Six-bit codes, 0 = sync tip, about 20 = blanking (`DAC_IDLE_CODE`):
   it in ~17 ms, so the panel shows all 25.
 
 PSRAM bandwidth (board, 2026-10-31): the panel scans its frame buffer out
-of PSRAM 61 times a second. With the PPA running, writing the decoder's
+of PSRAM 61 times a second (then; 50 for PAL since 2026-11-30). With the PPA running, writing the decoder's
 whole 590 KB frame back from the cache in one burst at the end of each frame
 starved the scanout now and then: a panel frame took 31.7 ms instead of
 16.4 and showed white (about 6 a minute; 0 in 90 s without that burst).
@@ -345,11 +345,43 @@ settings as before):
 While the C5 menu is open the rows become NEXT (`n`), SELECT (`x`) and EXIT
 (`e`), so every C5VRX-5 menu item stays reachable.
 
-MORE > (display page, kept in the P4's NVS unless noted): BACKLIGHT,
+MORE > (display page, kept in the P4's NVS unless noted; the bus clock
+edge, CLK RISE/FALL, keeps its saved value but left the page for DEINT): BACKLIGHT,
 CONTRAST, BRIGHTNESS, SATURATION (0 = B/W, default 30 %), CAL QUICK / CAL
-FULL (`F` / `B` on the C5), CLK RISE/FALL (the P4's sampling edge; restarts
-the capture) and FIELDS (swap the field order), the decoder (`m` on the C5:
+FULL (`F` / `B` on the C5), DEINT (OFF: the two fields woven into one
+picture; BOB: every field shown alone, line-doubled by the PPA, the bottom
+one an output row lower) and FIELDS (swap the field order; also which
+field bob shifts), the decoder (`m` on the C5:
 cycles the C5's decoders) and BACK. OUTPUT stays in the C5's own menu.
+
+Panel refresh rate and cadence. The vendor timing refreshes the panel at
+60.9 Hz; the render task sets 50 Hz for PAL and 59.94 Hz for NTSC (the
+vertical front porch on the DSI host and bridge, `display_set_refresh`,
+after the operator's `esp32_usb_cd_player`, `board_lcd_set_refresh`,
+CC0) as soon as a picture of the other standard arrives. The decoder's
+copier wakes the render task once a picture is in PSRAM
+(`cvbs_set_ready_task`), and the settings column redraws its status block
+(every status line) apart from its button rows (only when they change).
+The console's `PANEL hz= cadence=a/b/c/d/e` counts the pictures shown for
+1, 2, 3, 4, 5+ refreshes. Board, 2026-11-30, PAL, v3.2 P4, 60 s each:
+
+| Setup | Weave: pictures held 1/2/3/4 refreshes | Irregular |
+|---|---|---|
+| 60.9 Hz, 5 ms poll | 62 / 719 / 605 / 38 | 7.0 % |
+| 60.9 Hz, copier wake | 68 / 742 / 618 / 47 | 7.8 % |
+| 50 Hz | 134 / 1208 / 134 / 0 | 9.1 % |
+| 50 Hz, column split | 27 / 1373 / 23 / 0 | 1.9 % |
+
+At 60.9 Hz a 25/s picture stays 2 or 3 refreshes by nature; the 1s and 4s
+are hitches. At 50 Hz every picture should stay 2: the whole column took
+~12 ms of CPU drawing into PSRAM, 8 times a second, and a picture drawn
+with it missed its refresh (the 1/3 pairs); the status block alone is
+~3 ms. The rest (~25 a minute) is the phase between the free-running panel
+(49.97 Hz) and the source drifting through a refresh boundary; locking the
+panel to the source (nudging the porch) would remove it, not done. Bob at
+50 Hz: 3052 of 3052 fields shown exactly one refresh each, PPA ~6 ms a
+field, no late panel frames; FIELDS STD is the right order (operator).
+NTSC at 59.94 Hz is not checked yet.
 
 ## Link protocol
 
